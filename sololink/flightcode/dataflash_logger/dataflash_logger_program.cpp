@@ -3,6 +3,7 @@
 #include "dataflash_logger.h"
 #include "heart.h"
 #include "mavlink_reader.h"
+#include "../mavlink/mavlink_frame.h"
 #include "telem_forwarder_client.h"
 #include "telem_serial.h"
 
@@ -162,6 +163,9 @@ void DataFlash_Logger_Program::parse_arguments(int argc, char *argv[])
 */
 int main(int argc, char *argv[])
 {
+    // Locally made MAVLink messages go out as MAVLink1 so stock peers
+    // (older Artoo firmware, gimbal) can read them; see mavlink_frame.h
+    mav_compat_init(MAVLINK_COMM_0);
     logger.parse_arguments(argc, argv);
     logger.run();
 }

@@ -12,7 +12,11 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 
+// for mavlink_get_message_info_by_id()
+#define MAVLINK_USE_MESSAGE_INFO
 #include "mavlink.h"
+#include "../mavlink/c_library/mavlink_get_info.h"
+#include "../mavlink/mavlink_frame.h"
 
 #include "util.h"
 
@@ -76,18 +80,11 @@ static void usage(void)
 // mavpkt -i tlog -s < packets.tlog > /dev/null
 
 
-// MAVLINK_MESSAGE_INFO has 256 elements; sizeof(mavlink_info)=528384
-static mavlink_message_info_t mavlink_info[] = MAVLINK_MESSAGE_INFO;
-
-// MAVLINK_MESSAGE_CRCS is an array of 256 bytes
-static uint8_t mavlink_crc[] = MAVLINK_MESSAGE_CRCS;
-
-// A mavlink packet is limited to 6+255+2 = 263 bytes
-// 6 byte header, 255 max bytes in payload, 2 byte crc
-
-#ifndef MAVLINK_STX
-#define MAVLINK_STX     254
-#endif
+// A MAVLink1 packet is at most 6+255+2 = 263 bytes; a MAVLink2 packet is at
+// most 10+255+2+13 = 280 bytes (MAV_FRAME_MAX_LEN). Both are handled.
+// Per-id statistics cover message ids 0..255; MAVLink2 ids above that are
+// counted in the totals only.
+#define STATS_IDS 256
 
 // input stream bytes to read at once
 #define READ_MAX        1024
@@ -123,12 +120,13 @@ static void pack_uint64(uint64_t d, uint8_t* p)
 static uint16_t calc_crc(const uint8_t* p)
 {
     uint8_t payload_len = p[1];
-    uint8_t msg_id = p[5];
-    unsigned crc_len = 5 + payload_len;
+    unsigned crc_len = mav_header_len(p) - 1 + payload_len;
+    const mavlink_msg_entry_t* entry = mavlink_get_msg_entry(mav_frame_msgid(p));
 
     uint16_t crc = crc_calculate(p + 1, crc_len);
 
-    crc_accumulate(mavlink_crc[msg_id], &crc);
+    // unknown message ids have no CRC_EXTRA; they will count as CRC errors
+    crc_accumulate(entry ? entry->crc_extra : 0, &crc);
 
     return crc;
 
@@ -140,11 +138,11 @@ static uint16_t calc_crc(const uint8_t* p)
 // Returns the 16-bit CRC.
 static uint16_t get_crc(const uint8_t* p)
 {
-    uint8_t payload_len = p[1];
+    unsigned crc_at = mav_header_len(p) + p[1];
 
-    uint16_t crc = p[6 + payload_len + 1];  // msb
+    uint16_t crc = p[crc_at + 1];  // msb
     crc <<= 8;
-    crc |= p[6 + payload_len];              // lsb
+    crc |= p[crc_at];              // lsb
 
     return crc;
 
@@ -179,7 +177,7 @@ static struct
     {
         unsigned total;
         unsigned crc_err;
-    } by_id[256];
+    } by_id[STATS_IDS];
     struct
     {
         uint8_t in_use;
@@ -191,7 +189,7 @@ static struct
         {
             unsigned total;
             unsigned crc_err;
-        } by_id[256];
+        } by_id[STATS_IDS];
     } by_src[SOURCES_MAX];
 } pkt_stats;
 
@@ -211,17 +209,21 @@ static void pkt_stats_add(uint8_t* p)
     //   10 sequence
 
     uint64_t pkt_us = unpack_uint64(p);
-    uint8_t sys = p[11];
-    uint8_t comp = p[12];
-    uint8_t id = p[13];
+    uint8_t sys = mav_frame_sysid(p + 8);
+    uint8_t comp = mav_frame_compid(p + 8);
+    uint32_t msgid = mav_frame_msgid(p + 8);
+    bool in_table = msgid < STATS_IDS;
+    unsigned id = in_table ? msgid : 0;
 
     // 1 if crc bad, 0 if crc good
     unsigned crc_err = check_crc(p + 8) ? 0 : 1;
 
     pkt_stats.total++;
     pkt_stats.crc_err += crc_err;
-    pkt_stats.by_id[id].total++;
-    pkt_stats.by_id[id].crc_err += crc_err;
+    if (in_table) {
+        pkt_stats.by_id[id].total++;
+        pkt_stats.by_id[id].crc_err += crc_err;
+    }
 
     if (pkt_stats.first_us == 0)
         pkt_stats.first_us = pkt_us;
@@ -241,8 +243,10 @@ static void pkt_stats_add(uint8_t* p)
         {
             pkt_stats.by_src[s].total++;
             pkt_stats.by_src[s].crc_err += crc_err;
-            pkt_stats.by_src[s].by_id[id].total++;
-            pkt_stats.by_src[s].by_id[id].crc_err += crc_err;
+            if (in_table) {
+                pkt_stats.by_src[s].by_id[id].total++;
+                pkt_stats.by_src[s].by_id[id].crc_err += crc_err;
+            }
             return;
         }
     }
@@ -298,7 +302,8 @@ static void pkt_stats_print(void)
                 fprintf(stderr, " %5s/%-5s", "-", "-");
         }
         fprintf(stderr, " %5d/%-5d", pkt_stats.by_id[id].total, pkt_stats.by_id[id].crc_err);
-        fprintf(stderr, "  %-s\n", mavlink_info[id].name);
+        const mavlink_message_info_t* info = mavlink_get_message_info_by_id(id);
+        fprintf(stderr, "  %-s\n", info ? info->name : "?");
     }
 
 } // pkt_stats_print
@@ -482,7 +487,7 @@ static void print_pkt(const uint8_t* p, bool tlog)
     fprintf(stderr, "%s ", clock_tostr_r(ts, ts_buf));
 
     p += 8;
-    unsigned num_bytes = 6 + p[1] + 2;
+    unsigned num_bytes = mav_frame_len(p, MAV_FRAME_MAX_LEN);
     for (unsigned i = 0; i < (num_bytes - 1); i++)
         fprintf(stderr, "%02x ", *p++);
     fprintf(stderr, "%02x\n", *p);
@@ -502,14 +507,11 @@ static int emit_packet(int fd, const uint8_t* pkt, bool tlog, bool verbose)
     if (verbose)
         print_pkt(pkt, tlog);
 
-    int bytes;
+    int bytes = mav_frame_len(pkt + 8, MAV_FRAME_MAX_LEN);
     if (tlog)
-        bytes = 8 + 6 + pkt[9] + 2;
+        bytes += 8;
     else
-    {
-        bytes = 6 + pkt[9] + 2;
         pkt += 8;
-    }
 
     if (write(fd, pkt, bytes) != bytes)
         return -1;
@@ -627,14 +629,15 @@ int main(int argc, char* argv[])
 
             // Throw away data from the start until there's magic in the right
             // place. This loop should almost never have to execute.
-            while (data_in_bytes > 8 && data_in[8] != MAVLINK_STX)
+            while (data_in_bytes > 8 && !mav_is_stx(data_in[8]))
             {
                 memmove(data_in, data_in + 1, --data_in_bytes);
                 pkt_stats.bytes_discarded++;
             }
 
-            // emit packet if we have one
-            if (data_in_bytes > 9 && data_in_bytes >= (unsigned)(8 + 6 + data_in[9] + 2))
+            // emit packet if we have one (needs magic, length and v2 flags bytes)
+            unsigned frame_len = data_in_bytes > 10 ? mav_frame_len(data_in + 8, data_in_bytes - 8) : 0;
+            if (frame_len != 0 && data_in_bytes >= 8 + frame_len)
             {
                 uint64_t now_us = clock_gettime_us(CLOCK_REALTIME);
 
@@ -678,14 +681,14 @@ int main(int argc, char* argv[])
                 if (tlog_in)
                 {
                     // consume timestamp; copy data to very start of buffer
-                    unsigned consume_bytes = 8 + 6 + data_in[9] + 2;
+                    unsigned consume_bytes = 8 + frame_len;
                     data_in_bytes -= consume_bytes;
                     memmove(data_in, data_in + consume_bytes, data_in_bytes);
                 }
                 else
                 {
                     // don't consume timestamp; copy data to right after timestamp
-                    unsigned consume_bytes = 6 + data_in[9] + 2;
+                    unsigned consume_bytes = frame_len;
                     data_in_bytes -= consume_bytes;
                     memmove(data_in + 8, data_in + 8 + consume_bytes, data_in_bytes);
                 }

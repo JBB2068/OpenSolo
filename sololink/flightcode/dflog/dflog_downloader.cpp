@@ -20,6 +20,7 @@
 #include "util.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
 #include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include <sstream>
 #include <signal.h>
 #include <pthread.h>
@@ -424,6 +425,9 @@ Description: The main function.  Initializes and runs the serial and
 ***********************************************************************/
 int main(int argc, char *argv[])
 {
+    // Locally made MAVLink messages go out as MAVLink1 so stock peers
+    // (older Artoo firmware, gimbal) can read them; see mavlink_frame.h
+    mav_compat_init(MAVLINK_COMM_0);
     int baudrate;
     pthread_t mavlink_ctx;
     char usbdev_string[256] = "usb-3D_Robotics_PX4_FMU";

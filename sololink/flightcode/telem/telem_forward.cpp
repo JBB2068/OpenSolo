@@ -29,6 +29,7 @@
 #include "RcLock.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
 #include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include "../ini/cpp/INIReader.h"
 #include <signal.h>
 #include <syslog.h>
@@ -564,18 +565,19 @@ void *upstream_task(void *)
         if (recvlen > 0) {
 
             // check that datagram can be a valid mavlink message
-            if (recvlen < 8) {
-                // too short - need enough for 6-byte header and 2-byte crc
+            if (recvlen < MAV_V1_HEADER_LEN + MAV_CRC_LEN ||
+                (buf[0] == MAV_STX_V2 && recvlen < MAV_V2_HEADER_LEN + MAV_CRC_LEN)) {
+                // too short - need enough for the header and 2-byte crc
                 pthread_mutex_lock(&mutex_upStats);
                 upBadShort++;
                 pthread_mutex_unlock(&mutex_upStats);
-            } else if (buf[0] != 254) {
-                // bad magic - first byte should always be 254
+            } else if (!mav_is_stx(buf[0])) {
+                // bad magic - first byte should be 0xFE (MAVLink1) or 0xFD (MAVLink2)
                 pthread_mutex_lock(&mutex_upStats);
                 upBadMagic++;
                 pthread_mutex_unlock(&mutex_upStats);
-            } else if (recvlen != (buf[1] + 8)) {
-                // bad length - total packet length is header(6) + len(buf[1]) + crc(2)
+            } else if ((unsigned)recvlen != mav_frame_len((const uint8_t *)buf, recvlen)) {
+                // bad length - one datagram must hold exactly one frame
                 pthread_mutex_lock(&mutex_upStats);
                 upBadLength++;
                 pthread_mutex_unlock(&mutex_upStats);
@@ -589,18 +591,24 @@ void *upstream_task(void *)
 
 #if 1 // debug
 
-                if (buf[5] == MAVLINK_MSG_ID_SET_MODE) {
+                const uint8_t *frame = (const uint8_t *)buf;
+                const uint32_t up_msgid = mav_frame_msgid(frame);
+
+                if (up_msgid == MAVLINK_MSG_ID_SET_MODE) {
                     syslog(LOG_INFO, "SET_MODE: from %s:%d", inet_ntoa(remaddr.sin_addr),
                            ntohs(remaddr.sin_port));
                     // we don't have a mav_msg to use for unpacking
                     // custom_mode is the first four bytes, little endian
-                    syslog(LOG_INFO, "SET_MODE: len=%u src_sys=%u src_comp=%u", unsigned(buf[1]),
-                           unsigned(buf[3]), unsigned(buf[4]));
-                    if (unsigned(buf[1]) == MAVLINK_MSG_ID_SET_MODE_LEN)
+                    const uint8_t *pl = frame + mav_header_len(frame);
+                    syslog(LOG_INFO, "SET_MODE: v%u len=%u src_sys=%u src_comp=%u",
+                           frame[0] == MAV_STX_V2 ? 2u : 1u, unsigned(frame[1]),
+                           unsigned(mav_frame_sysid(frame)), unsigned(mav_frame_compid(frame)));
+                    // MAVLink2 may trim trailing zero bytes, so only log a full payload
+                    if (unsigned(frame[1]) == MAVLINK_MSG_ID_SET_MODE_LEN)
                         syslog(LOG_INFO,
                                "SET_MODE: custom_mode=%u.%u.%u.%u target_system=%u base_mode=%u",
-                               unsigned(buf[9]), unsigned(buf[8]), unsigned(buf[7]),
-                               unsigned(buf[6]), unsigned(buf[10]), unsigned(buf[11]));
+                               unsigned(pl[3]), unsigned(pl[2]), unsigned(pl[1]), unsigned(pl[0]),
+                               unsigned(pl[4]), unsigned(pl[5]));
                 }
 
 #endif // debug
@@ -667,9 +675,10 @@ void *upstream_task(void *)
                 discard = false;
 
                 if (rc_locked) {
-                    if (buf[5] == MAVLINK_MSG_ID_COMMAND_LONG) {
+                    if (up_msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+                        // MAVLINK_COMM_1: COMM_0 belongs to the downstream thread's parser
                         for (i = 0; i < recvlen; ++i) {
-                            if (mavlink_parse_char(MAVLINK_COMM_0, buf[i], &mav_msg, &mav_status)) {
+                            if (mavlink_parse_char(MAVLINK_COMM_1, buf[i], &mav_msg, &mav_status)) {
                                 mavlink_msg_command_long_decode(&mav_msg, &mav_cmd_long);
                                 if (mav_cmd_long.command == MAV_CMD_COMPONENT_ARM_DISARM &&
                                     mav_cmd_long.param1 == 1) {
@@ -694,7 +703,8 @@ void *upstream_task(void *)
                 }
 
                 if (client != NULL) {
-                    set_seen_sysid_compid_from_client(buf[3], buf[4], client);
+                    set_seen_sysid_compid_from_client(mav_frame_sysid(frame), mav_frame_compid(frame),
+                                                      client);
                 }
             } // sanity checked as possibly good mavlink message
 
@@ -1010,7 +1020,9 @@ void *downstream_task(void *)
 
                             pthread_mutex_lock(&mutex_downStats);
                             downMsgs++;
-                            downMsgsById[msg.msgid]++;
+                            // MAVLink2 ids are 24 bits; the stats table covers 0..255
+                            if (msg.msgid < (uint32_t)ID_MAX)
+                                downMsgsById[msg.msgid]++;
                             downBytes += messageLen;
                             pthread_mutex_unlock(&mutex_downStats);
 

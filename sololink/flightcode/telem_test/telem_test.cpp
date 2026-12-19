@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 
 
 #define SERIAL_DEV_NAME "/dev/ttymxc1"
@@ -34,8 +35,13 @@
 // MAVLINK_MESSAGE_INFO has 256 elements; sizeof(mavlink_info)=528384
 //static mavlink_message_info_t mavlink_info[] = MAVLINK_MESSAGE_INFO;
 
-// MAVLINK_MESSAGE_CRCS is an array of 256 bytes
-static uint8_t mavlink_crc[] = MAVLINK_MESSAGE_CRCS;
+// This tool sends hand-built MAVLink1 frames (still accepted by MAVLink2 peers)
+// and receives either version.
+static uint8_t mavlink_crc_extra(uint32_t msgid)
+{
+    const mavlink_msg_entry_t* e = mavlink_get_msg_entry(msgid);
+    return e ? e->crc_extra : 0;
+}
 
 // A mavlink packet is limited to 6+255+2 = 263 bytes
 // 6 byte header, 255 max bytes in payload, 2 byte crc
@@ -154,17 +160,18 @@ static void* downstream(void* arg)
 
             // Throw away data from the start until there's magic in the right
             // place. This loop should almost never have to execute.
-            while (data_in_bytes > 0 && data_in[0] != MAVLINK_STX)
+            while (data_in_bytes > 0 && !mav_is_stx(data_in[0]))
             {
                 memmove(data_in, data_in + 1, --data_in_bytes);
                 bytes_dropped++;
             }
 
             // consume packet if we have one
-            if (data_in_bytes > 1 && data_in_bytes >= (unsigned)(6 + data_in[1] + 2))
+            unsigned frame_len = mav_frame_len(data_in, data_in_bytes);
+            if (frame_len != 0 && data_in_bytes >= frame_len)
             {
                 pkts_received++;
-                unsigned consume_bytes = 6 + data_in[1] + 2;
+                unsigned consume_bytes = frame_len;
                 data_in_bytes -= consume_bytes;
                 memmove(data_in, data_in + consume_bytes, data_in_bytes);
                 emitted = true;
@@ -201,7 +208,7 @@ static uint16_t calc_crc(const uint8_t* p)
 
     uint16_t crc = crc_calculate(p + 1, crc_len);
 
-    crc_accumulate(mavlink_crc[msg_id], &crc);
+    crc_accumulate(mavlink_crc_extra(msg_id), &crc);
 
     return crc;
 }
@@ -260,7 +267,7 @@ int main(int argc, char* argv[])
     memset(&msg, 0, sizeof(msg));
 #if 0
     // version request message
-    msg[0] = MAVLINK_STX;                                   // sync
+    msg[0] = MAV_STX_V1;                                   // sync
     msg[1] = MAVLINK_MSG_ID_AUTOPILOT_VERSION_REQUEST_LEN;  // msg length
     msg[2] = 0;                                             // sequence
     msg[3] = 10;                                            // src id
@@ -271,7 +278,7 @@ int main(int argc, char* argv[])
     msg_bytes = 6 + MAVLINK_MSG_ID_AUTOPILOT_VERSION_REQUEST_LEN + 2;
 #elif 1
     // encapsulated data message
-    msg[0] = MAVLINK_STX;                                   // sync
+    msg[0] = MAV_STX_V1;                                   // sync
     msg[1] = MAVLINK_MSG_ID_ENCAPSULATED_DATA_LEN;          // msg length
     msg[2] = 0;                                             // sequence
     msg[3] = 10;                                            // src id

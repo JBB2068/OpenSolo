@@ -10,6 +10,7 @@
 #include "packetTypes.h"
 #include "net_wmm.h"
 #include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include "SLIP.h"
 #include "util.h"
 #include "link_packet.h"
@@ -60,26 +61,29 @@ void Telem::downHandler(int ser_fd, int verbosity)
 
     char *b;
     uint8_t *p_payload = packet.payload;
-    while (p_payload < ((uint8_t *)&packet + recvlen)) {
+    uint8_t *p_end = (uint8_t *)&packet + recvlen;
+    while (p_payload < p_end) {
+        unsigned frame_len = mav_frame_len(p_payload, p_end - p_payload);
 
-        /* Make sure this is a mavlink packet */
-        if (p_payload[0] != 0xFE) {
+        /* Make sure this is a whole mavlink frame (MAVLink1 or MAVLink2) */
+        if (frame_len == 0 || frame_len > (unsigned)(p_end - p_payload)) {
             syslog(LOG_ERR, "pkt: Got a bad mavlink packet in the LinkPacket");
             break;
         }
 
         // Since this should always be mavlink, make sure its not a dataflash log type
-        // Check index 5 for the message type
-        if (p_payload[5] == MAVLINK_MSG_ID_LOG_DATA ||
-            p_payload[5] == MAVLINK_MSG_ID_LOG_DATA_LEN ||
-            p_payload[5] == MAVLINK_MSG_ID_LOG_DATA_CRC)
-            goto move_on;
+        {
+            uint32_t msgid = mav_frame_msgid(p_payload);
+            if (msgid == MAVLINK_MSG_ID_LOG_DATA || msgid == MAVLINK_MSG_ID_LOG_DATA_LEN ||
+                msgid == MAVLINK_MSG_ID_LOG_DATA_CRC)
+                goto move_on;
+        }
 
         /* Use the existing packet, even though we'll lose some data.
          * Stick the id type before the start of the mavlink message.*/
         b = (char *)(p_payload - 1);
         b[0] = _pktID;
-        encodedLen = slipEnc->encode(b, (p_payload[1] + 8) + 1);
+        encodedLen = slipEnc->encode(b, frame_len + 1);
 
 #ifdef INCLUDE_SERIAL_LOG
         // Note that dataflash downlink is not logged,
@@ -90,7 +94,7 @@ void Telem::downHandler(int ser_fd, int verbosity)
         if (write(ser_fd, msg, encodedLen) != encodedLen)
             syslog(LOG_ERR, "pkt: error writing to serial port");
     move_on:
-        p_payload += p_payload[1] + 8;
+        p_payload += frame_len;
     }
 }
 
