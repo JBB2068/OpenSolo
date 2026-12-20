@@ -9,6 +9,9 @@ ENABLE_GPIO = "19"
 
 firmware_ext = "ax"
 version_file = "/AXON_VERSION"
+# Present while a flash is running. If it is still there at boot, the last update was cut short and
+# the gimbal may be stuck in its bootloader, where only the passthrough can reach it.
+updating_file = "/AXON_UPDATING"
 SOLO_MOUNT_TYPE = 2  # ArduPilot MNT1_TYPE / MNT_TYPE for the 3DR Solo gimbal
 sololink_conf = "/etc/sololink.conf"
 
@@ -57,6 +60,16 @@ def removeVerFile():
         os.remove(version_file)
     except Exception:
         pass
+
+def setUpdating(on):
+    try:
+        if on:
+            with open(updating_file, "w") as f:
+                f.write("%d\n" % time.time())
+        elif os.path.exists(updating_file):
+            os.remove(updating_file)
+    except Exception as e:
+        print("cannot %s %s: %s" % ("write" if on else "remove", updating_file, e))
 
 cleanup_actions = []
 
@@ -135,7 +148,7 @@ def solo_config():
 
 # ---------------------------------------------------------------- passthrough update (Copter 4.x)
 
-def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
+def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced, search=False):
     """Check and, if needed, update the gimbal through the autopilot's serial passthrough.
 
     Returns True when it finished (whatever the outcome), False when the passthrough could not be
@@ -201,6 +214,18 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
             writeVerFile(AxonVersion, AxonRelease)
             return True
     else:
+        # No answer: usually no gimbal is attached, or it isn't a Solo gimbal (e.g. a SIYI with the
+        # mount type left at 2). Searching through the passthrough costs most of a minute at every
+        # boot, so do it only when a gimbal may be stuck in its bootloader: the last flash was cut
+        # short, or someone asked (a firmware file or --search on the command line).
+        stuck = os.path.exists(updating_file)
+        if not (forced or search or stuck):
+            print("No gimbal answered through the autopilot, nothing to do. If a Solo gimbal is "
+                  "attached but not working, run: loadGimbal.py --search")
+            removeVerFile()
+            return True
+        if stuck:
+            print("The last gimbal update did not finish; looking for the gimbal's bootloader")
         print("The gimbal did not answer through the autopilot; checking through the passthrough")
 
     passthrough =gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
@@ -244,6 +269,7 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
     if state is None:
         print("No gimbal found")
         removeVerFile()
+        setUpdating(False)  # nothing there to recover; don't search again at every boot
         return True
     found[0] = True
     if state == "bootloader":
@@ -257,9 +283,11 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         if not needsUpdate(semver, AxonVersion, forced):
             print("Gimbal firmware is current, not updating.")
             writeVerFile(AxonVersion, AxonRelease)
+            setUpdating(False)
             return True
 
     print("Loading file %s" % os.path.abspath(latest))
+    setUpdating(True)
     shown = set()
     def progress(seq, total):
         # the bootloader often asks for a block more than once; show each step once
@@ -270,6 +298,7 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
     if ok:
         print("Succesfully updated the gimbal, now running %s" % info)
         writeVerFile(AxonVersion, AxonRelease)
+        setUpdating(False)
     else:
         print("Unable to update the gimbal: %s" % info)
         removeVerFile()
@@ -315,6 +344,9 @@ parser = argparse.ArgumentParser()
 parser.add_argument("file_specified", nargs='?')
 parser.add_argument("--legacy", action="store_true",
                     help="use the old loader through the autopilot (Copter 3.x)")
+parser.add_argument("--search", action="store_true",
+                    help="if the gimbal doesn't answer through the autopilot, look for it (and its "
+                         "bootloader) through the serial passthrough")
 args = parser.parse_args()
 
 if args.file_specified and not os.path.isfile(args.file_specified):
@@ -363,7 +395,8 @@ forced = bool(args.file_specified)
 done = False
 if not args.legacy:
     try:
-        done = passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced)
+        done = passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced,
+                                 search=args.search)
     except Exception as e:
         print("Passthrough update failed: %s" % e)
         done = True    # don't try the old way on a half-finished passthrough session
