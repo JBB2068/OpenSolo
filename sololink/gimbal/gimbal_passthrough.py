@@ -92,6 +92,9 @@ class Link(object):
         self.mav.robust_parsing = True
         self.reset()
 
+    def set_baud(self, baud):
+        self.port.baudrate = baud
+
     def reset(self):
         """Drop everything received so far and start the counters again."""
         try:

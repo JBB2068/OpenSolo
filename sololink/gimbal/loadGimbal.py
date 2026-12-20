@@ -13,7 +13,7 @@ sololink_conf = "/etc/sololink.conf"
 
 # The whole check and update must finish in this many seconds. A gimbal stuck in its bootloader
 # used to keep the old loader waiting forever, so the Solo never finished booting.
-OVERALL_TIMEOUT = 600
+OVERALL_TIMEOUT = 1200  # a flash through the passthrough took 528 s on the bench
 
 def setGPIODir(gpio, direction):
     dir_fd = open("/sys/class/gpio/gpio"+str(gpio)+"/direction", "w")
@@ -178,6 +178,12 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         print("Could not set up the autopilot's serial passthrough")
         return False
     print("Autopilot passthrough USB <-> SERIAL%d on" % gimbal_serial)
+    # The autopilot gives the gimbal port the USB baud only when the host changes it, so change it
+    # now: on the bench the gimbal port otherwise stayed at another baud (only garbage came back).
+    g.set_baud(57600)
+    time.sleep(0.2)
+    g.set_baud(gp.USB_BAUD)
+    time.sleep(0.5)
     # forget what the autopilot itself sent on USB before the passthrough took over
     g.reset()
 
@@ -201,8 +207,11 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
             return True
 
     print("Loading file %s" % os.path.abspath(latest))
+    shown = set()
     def progress(seq, total):
-        if seq % 25 == 0:
+        # the bootloader often asks for a block more than once; show each step once
+        if seq % 25 == 0 and seq not in shown:
+            shown.add(seq)
             print("  block %d / %d" % (seq, total))
     ok, info = gp.flash(g, latest, log=lambda t: print(t), progress=progress)
     if ok:
