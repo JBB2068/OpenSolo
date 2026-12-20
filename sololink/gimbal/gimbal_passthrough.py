@@ -75,14 +75,19 @@ class _Writer(object):
         self.port = port
 
     def write(self, buf):
-        self.port.write(buf)
+        try:
+            self.port.write(buf)
+        except serial.SerialTimeoutException:
+            # seen on the bench: after a passthrough the autopilot's USB stopped taking data
+            raise IOError("%s is not taking data" % self.port.port)
 
 
 class Link(object):
     """A serial port that sends MAVLink1 and reads MAVLink1 and MAVLink2."""
 
     def __init__(self, dev, baud, rtscts=False, src_component=GCS_COMPID):
-        self.port = serial.Serial(dev, baud, timeout=0.05, rtscts=rtscts)
+        # a write timeout, so a port that stops taking data fails instead of hanging forever
+        self.port = serial.Serial(dev, baud, timeout=0.05, writeTimeout=2, rtscts=rtscts)
         self.mav = mavlink.MAVLink(_Writer(self.port), GCS_SYSID, src_component)
         self.mav.robust_parsing = True
         self.reset()
@@ -220,7 +225,8 @@ class Link(object):
                     self.first_bytes += bytearray(data)[:48 - len(self.first_bytes)]
                 self.buf += bytearray(data)
                 self._parse()
-                continue
+                if self.queue:
+                    continue
             if time.time() >= end:
                 return None
 
