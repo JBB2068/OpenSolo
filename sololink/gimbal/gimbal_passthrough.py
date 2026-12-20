@@ -92,10 +92,12 @@ class Link(object):
         self.bytes_in = 0
         self.first_bytes = bytearray()
         self.frames = {}
+        self.decoded = {}
 
     def stats(self):
-        return ("%d bytes in; frames (version sysid/compid #msgid): %s; first bytes: %s"
-                % (self.bytes_in, self.frames, " ".join("%02x" % b for b in self.first_bytes)))
+        return ("%d bytes in; decoded: %s; frames seen (version sysid/compid #msgid): %s; "
+                "first bytes: %s" % (self.bytes_in, self.decoded, self.frames,
+                                     " ".join("%02x" % b for b in self.first_bytes)))
 
     def _count(self, version, sysid, compid, msgid):
         key = "v%d %d/%d #%d" % (version, sysid, compid, msgid)
@@ -123,6 +125,8 @@ class Link(object):
             msg = None
         if msg is None or msg.get_type() == "BAD_DATA":
             return None
+        key = "%d/%d %s" % (msg.get_srcSystem(), msg.get_srcComponent(), msg.get_type())
+        self.decoded[key] = self.decoded.get(key, 0) + 1
         return msg
 
     def _parse(self):
@@ -325,7 +329,7 @@ def version_from_param(value):
     return "%d.%d.%d" % (b[0], b[1], b[2])
 
 
-def probe(g, timeout=6):
+def probe(g, timeout=15):
     """Find out what the gimbal is running.
 
     Returns ("app", "x.y.z"), ("app", None) when the firmware is heard but doesn't answer the
@@ -347,8 +351,9 @@ def probe(g, timeout=6):
                 return "bootloader", msg
             if kind == "PARAM_VALUE" and param_name(msg) == "GMB_SWVER":
                 return "app", version_from_param(msg.param_value)
-            if kind in ("HEARTBEAT", "GIMBAL_REPORT"):
-                heard_app = True
+            # anything else from the gimbal (heartbeat, reports, other parameters) means its
+            # firmware runs; the version may still come, e.g. in a parameter list it is sending
+            heard_app = True
     if heard_app:
         return "app", None
     return None, None
