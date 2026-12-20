@@ -84,6 +84,7 @@ class Link(object):
     def __init__(self, dev, baud, rtscts=False, src_component=GCS_COMPID):
         self.port = serial.Serial(dev, baud, timeout=0.05, rtscts=rtscts)
         self.mav = mavlink.MAVLink(_Writer(self.port), GCS_SYSID, src_component)
+        self.mav.robust_parsing = True
         self.buf = bytearray()
         self.queue = []
         self.mavlink2_seen = False
@@ -100,15 +101,16 @@ class Link(object):
         self.queue = []
 
     def _decode_v1(self, frame):
-        # newer pymavlink decodes a bytearray, the Solo's pymavlink 1.x a str
-        for buf in (frame, bytes(frame)):
-            try:
-                msg = self.mav.decode(buf)
-            except Exception:
-                continue
-            if msg is not None:
-                return msg
-        return None
+        # Feed the whole, checked MAVLink1 frame to pymavlink's own parser. Calling decode()
+        # directly doesn't work on the Solo: its pymavlink wants a bytearray there, and its
+        # Python 2.7's struct.unpack refuses one.
+        try:
+            msg = self.mav.parse_char(bytes(frame))
+        except Exception:
+            msg = None
+        if msg is None or msg.get_type() == "BAD_DATA":
+            return None
+        return msg
 
     def _parse(self):
         """Take whole frames off self.buf; decode the ones in MSG_INFO."""
