@@ -31,7 +31,7 @@ for f in src/*.cpp src/stm32/*.cpp; do
     $P-g++ $CXXFLAGS $CPPFLAGS $ARCH -c "$f" -o obj/$b.o 2> obj/$b.err || { echo "== $f"; head -c 3000 obj/$b.err; fail=1; }
 done
 [ $fail = 0 ] || exit 1
-vers=$(./git_describe_tag 2>/dev/null || echo mavlink2-test)
+vers=${ARTOO_VERSION:-$(cd "$SRC" && ./git_describe_tag 2>/dev/null || echo unknown)}
 printf '#include "src/version.h"\nconst char* Version::str() {return "%s";}\n' "$vers" | $P-g++ $CXXFLAGS $CPPFLAGS $ARCH -x c++ -c - -o obj/version.o
 $P-gcc --static --specs=nano.specs -nostartfiles -u _printf_float -lnosys -L. -Tsrc/ldscript.ld \
     -Wl,-Map=artoo.map,--cref,--gc-sections,-u,IVT $ARCH obj/*.o \
