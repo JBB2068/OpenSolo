@@ -164,7 +164,25 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         return False
     cleanup_actions.append(ap.close)
 
+    armed = gp.autopilot_armed(ap)
+    if armed is None:
+        print("No heartbeat from the autopilot on %s" % telem_dev)
+        return False
+    if armed:
+        print("Autopilot is armed, not touching the gimbal")
+        return True
+
     passthrough = gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
+
+    # On the bench (Copter 4.3) the autopilot stopped talking to the gimbal after a passthrough
+    # (and its USB went dead) until it rebooted: the gimbal then held level but ignored pitch.
+    # So once a passthrough has run, reboot the autopilot at the end. Registered before the
+    # passthrough's own cleanup, so it runs after it.
+    def reboot_if_used():
+        if passthrough.used:
+            gp.reboot_autopilot(ap, log=lambda t: print(t))
+    cleanup_actions.append(reboot_if_used)
+
     # registered first, so it runs after the gimbal link is closed
     cleanup_actions.append(passthrough.stop)
 

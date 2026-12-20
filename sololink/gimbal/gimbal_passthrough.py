@@ -291,6 +291,7 @@ class Passthrough(object):
         self.log = log or Log()
         self.saved_timeout = None
         self.active = False
+        self.used = False  # a passthrough was set up at some point
 
     def start(self, link=None):
         """Turn the passthrough on, with the parameters sent over `link` (default: telemetry).
@@ -325,6 +326,7 @@ class Passthrough(object):
             self.stop()
             return False
         self.active = True
+        self.used = True
         if ap_param_set(ap, "SERIAL_PASS2", self.gimbal_serial) != self.gimbal_serial:
             self.log("could not set SERIAL_PASS2")
             self.stop()
@@ -350,6 +352,38 @@ class Passthrough(object):
                 self.log("could not restore SERIAL_PASSTIMO")
                 ok = False
         return ok
+
+
+def autopilot_armed(ap, timeout=5):
+    """True/False from the autopilot's heartbeat, None if it sends none."""
+    hb = ap.recv_match(lambda m: m.get_type() == "HEARTBEAT" and m.get_srcComponent() == 1, timeout)
+    if hb is None:
+        return None
+    return bool(hb.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+
+
+def reboot_autopilot(ap, log=None):
+    """Reboot the autopilot (only when disarmed) and wait until it sends heartbeats again."""
+    log = log or Log()
+    if autopilot_armed(ap) is not False:
+        log("autopilot armed or silent, not rebooting it")
+        return False
+    log("rebooting the autopilot so it talks to the gimbal again")
+    for _ in range(3):
+        ap.mav.command_long_send(1, 1, mavlink.MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, 0,
+                                 1, 0, 0, 0, 0, 0, 0)
+        ack = ap.recv_match(lambda m: m.get_type() == "COMMAND_ACK", 2)
+        if ack is not None:
+            break
+    else:
+        log("autopilot did not acknowledge the reboot")
+        return False
+    time.sleep(4)
+    if autopilot_armed(ap, timeout=40) is None:
+        log("autopilot not back after the reboot")
+        return False
+    log("autopilot back")
+    return True
 
 
 # ---------------------------------------------------------------- gimbal (USB, through passthrough)
