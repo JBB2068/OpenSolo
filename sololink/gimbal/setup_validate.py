@@ -271,8 +271,7 @@ def validate(link):
     return validation
 
 def restore_defaults(link):
-    parameters = MAVParmDict()
-    parameters.mavset(link.file, "GMB_CUST_GAINS", 0.0); # do not use custom gains for default values   
+    setup_param.set_param(link, "GMB_CUST_GAINS", 0.0) # do not use custom gains for default values
     setup_param.commit_to_flash(link)
     setup_mavlink.reset_gimbal(link)
     return True

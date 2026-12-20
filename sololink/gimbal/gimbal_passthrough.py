@@ -1,0 +1,398 @@
+#!/usr/bin/env python
+"""
+Check and update the gimbal through the autopilot's serial passthrough.
+
+Why: since Copter 4.0 the autopilot makes the gimbal's serial port a private MAVLink channel.
+It forwards to that port only messages addressed exactly to the gimbal, and it never forwards
+anything the gimbal sends. The bootloader messages (DATA_TRANSMISSION_HANDSHAKE and
+ENCAPSULATED_DATA) carry no target at all, so the old way of flashing the gimbal through the
+autopilot's USB port cannot work on Copter 4.x, and the gimbal's replies don't come back either.
+
+How: over the autopilot's telemetry port (the Solo's /dev/ttymxc1, SERIAL1) we set SERIAL_PASS1
+(USB, SERIAL0) and SERIAL_PASS2 (the gimbal's port). The autopilot then copies bytes between its
+USB port and the gimbal port, and we talk to the gimbal (or its bootloader) directly over USB.
+When we are done we set SERIAL_PASS2 back to -1 over the telemetry port, which ends the
+passthrough and also clears the value the autopilot saved. SERIAL_PASSTIMO is a safety net: if
+this script dies, the autopilot ends the passthrough by itself after that many seconds without
+USB traffic.
+
+MAVLink: this works with MAVLink1 and MAVLink2 on either link, with the Solo's MAVLink1-only
+pymavlink. We always send MAVLink1, which every gimbal firmware and the autopilot accept. Received
+MAVLink2 frames of the few messages we read are converted to MAVLink1 before pymavlink decodes them.
+
+Flashing: same image preparation as firmware_loader.py, but the loader only finishes once the
+bootloader has asked for the block after the last one (it has accepted every block), and only
+then sends the exit handshake and waits for the bootloader's 0xFFFF reply.
+"""
+
+import struct
+import time
+
+import serial
+from pymavlink.dialects.v10 import ardupilotmega as mavlink
+
+from firmware_helper import append_checksum, load_firmware
+
+GIMBAL_COMPID = mavlink.MAV_COMP_ID_GIMBAL      # 154
+USB_BAUD = 230400               # the autopilot sets the gimbal port to the baud the host opens
+GCS_SYSID = 255
+GCS_COMPID = 190                # MAV_COMP_ID_MISSIONPLANNER, as a ground station
+SIZE_MAGIC = 0x42AA5542         # DATA_TRANSMISSION_HANDSHAKE.size: "reset into the bootloader"
+EXIT_MAGIC_WIDTH = 0xFFFF       # bootloader reply: "starting the application"
+ENCAPSULATED_DATA_FIELD = 253   # the MAVLink field is always 253 bytes
+
+# crc_extra and MAVLink1 payload length of every message this module reads
+MSG_INFO = {
+    mavlink.MAVLINK_MSG_ID_HEARTBEAT: (50, 9),
+    mavlink.MAVLINK_MSG_ID_PARAM_VALUE: (220, 25),
+    mavlink.MAVLINK_MSG_ID_COMMAND_ACK: (143, 3),
+    mavlink.MAVLINK_MSG_ID_DATA_TRANSMISSION_HANDSHAKE: (29, 13),
+    mavlink.MAVLINK_MSG_ID_GIMBAL_REPORT: (134, 42),
+    mavlink.MAVLINK_MSG_ID_STATUSTEXT: (83, 51),
+}
+
+
+def x25crc(data, crc=0xFFFF):
+    for b in bytearray(data):
+        tmp = (b ^ crc) & 0xFF
+        tmp = (tmp ^ (tmp << 4)) & 0xFF
+        crc = ((crc >> 8) ^ (tmp << 8) ^ (tmp << 3) ^ (tmp >> 4)) & 0xFFFF
+    return crc
+
+
+class Log(object):
+    def __init__(self, printer=None):
+        self.printer = printer
+
+    def __call__(self, text):
+        if self.printer:
+            self.printer(text)
+
+
+class _Writer(object):
+    """What pymavlink's MAVLink object writes its frames to."""
+    def __init__(self, port):
+        self.port = port
+
+    def write(self, buf):
+        self.port.write(buf)
+
+
+class Link(object):
+    """A serial port that sends MAVLink1 and reads MAVLink1 and MAVLink2."""
+
+    def __init__(self, dev, baud, rtscts=False, src_component=GCS_COMPID):
+        self.port = serial.Serial(dev, baud, timeout=0.05, rtscts=rtscts)
+        self.mav = mavlink.MAVLink(_Writer(self.port), GCS_SYSID, src_component)
+        self.buf = bytearray()
+        self.queue = []
+        self.mavlink2_seen = False
+
+    def close(self):
+        try:
+            self.port.close()
+        except Exception:
+            pass
+
+    def flush_input(self):
+        self.port.flushInput()
+        self.buf = bytearray()
+        self.queue = []
+
+    def _decode_v1(self, frame):
+        # newer pymavlink decodes a bytearray, the Solo's pymavlink 1.x a str
+        for buf in (frame, bytes(frame)):
+            try:
+                msg = self.mav.decode(buf)
+            except Exception:
+                continue
+            if msg is not None:
+                return msg
+        return None
+
+    def _parse(self):
+        """Take whole frames off self.buf; decode the ones in MSG_INFO."""
+        buf = self.buf
+        while True:
+            # find a start byte
+            i = 0
+            while i < len(buf) and buf[i] not in (0xFE, 0xFD):
+                i += 1
+            if i:
+                del buf[:i]
+            if len(buf) < 2:
+                return
+            stx, plen = buf[0], buf[1]
+            if stx == 0xFE:
+                total = plen + 8
+                if len(buf) < total:
+                    return
+                msgid = buf[5]
+                info = MSG_INFO.get(msgid)
+                if info is None:
+                    # not a message we read: skip one byte (its length can't be trusted unchecked)
+                    del buf[:1]
+                    continue
+                crc = x25crc(buf[1:6 + plen] + bytearray([info[0]]))
+                if crc != (buf[6 + plen] | (buf[7 + plen] << 8)):
+                    del buf[:1]
+                    continue
+                msg = self._decode_v1(buf[:total])
+                del buf[:total]
+                if msg is not None:
+                    self.queue.append(msg)
+            else:
+                if len(buf) < 3:
+                    return
+                total = plen + 12 + (13 if buf[2] & 0x01 else 0)
+                if len(buf) < total:
+                    return
+                msgid = buf[7] | (buf[8] << 8) | (buf[9] << 16)
+                info = MSG_INFO.get(msgid)
+                if info is None:
+                    del buf[:1]
+                    continue
+                crc = x25crc(buf[1:10 + plen] + bytearray([info[0]]))
+                if crc != (buf[10 + plen] | (buf[11 + plen] << 8)):
+                    del buf[:1]
+                    continue
+                # MAVLink2 -> MAVLink1: untrim the payload, rebuild header and checksum
+                payload = buf[10:10 + plen][:info[1]]
+                payload += bytearray(info[1] - len(payload))
+                head = bytearray([0xFE, info[1], buf[4], buf[5], buf[6], msgid])
+                crc = x25crc(head[1:] + payload + bytearray([info[0]]))
+                frame = head + payload + bytearray([crc & 0xFF, crc >> 8])
+                del buf[:total]
+                self.mavlink2_seen = True
+                msg = self._decode_v1(frame)
+                if msg is not None:
+                    self.queue.append(msg)
+
+    def recv(self, timeout):
+        """Return the next decoded message, or None after timeout seconds."""
+        end = time.time() + timeout
+        while True:
+            if self.queue:
+                return self.queue.pop(0)
+            data = self.port.read(512)
+            if data:
+                self.buf += bytearray(data)
+                self._parse()
+                continue
+            if time.time() >= end:
+                return None
+
+    def recv_match(self, match, timeout):
+        end = time.time() + timeout
+        while True:
+            left = end - time.time()
+            if left <= 0:
+                return None
+            msg = self.recv(left)
+            if msg is not None and match(msg):
+                return msg
+
+
+def param_id(name):
+    """Parameter name as pymavlink wants it (str on Python 2, bytes on Python 3)."""
+    return name if str is bytes else name.encode("ascii")
+
+
+def param_name(msg):
+    name = msg.param_id
+    if isinstance(name, bytes) and not isinstance(name, str):
+        name = name.decode("ascii", "ignore")
+    return name.split("\x00")[0]
+
+
+# ---------------------------------------------------------------- autopilot (telemetry port)
+
+def ap_param_get(ap, name, timeout=3):
+    end = time.time() + timeout
+    while time.time() < end:
+        ap.mav.param_request_read_send(1, 1, param_id(name), -1)
+        msg = ap.recv_match(lambda m: m.get_type() == "PARAM_VALUE" and m.get_srcComponent() == 1
+                            and param_name(m) == name, 1)
+        if msg is not None:
+            return msg.param_value
+    return None
+
+
+def ap_param_set(ap, name, value, timeout=3):
+    """Set an autopilot parameter; return the value it reports back, or None."""
+    end = time.time() + timeout
+    while time.time() < end:
+        ap.mav.param_set_send(1, 1, param_id(name), float(value), mavlink.MAV_PARAM_TYPE_INT8)
+        msg = ap.recv_match(lambda m: m.get_type() == "PARAM_VALUE" and m.get_srcComponent() == 1
+                            and param_name(m) == name, 1)
+        if msg is not None:
+            return msg.param_value
+    return None
+
+
+class Passthrough(object):
+    """Autopilot USB <-> gimbal port passthrough, set up and torn down over the telemetry port."""
+
+    def __init__(self, ap, gimbal_serial=4, safety_timeout=15, log=None):
+        self.ap = ap
+        self.gimbal_serial = gimbal_serial
+        self.safety_timeout = safety_timeout
+        self.log = log or Log()
+        self.saved_timeout = None
+        self.active = False
+
+    def start(self):
+        timeout = ap_param_get(self.ap, "SERIAL_PASSTIMO")
+        if timeout is None:
+            self.log("autopilot has no SERIAL_PASSTIMO (no passthrough support?)")
+            return False
+        # with no timeout (0) a passthrough left over from an interrupted run would never end;
+        # a very long one would keep the gimbal cut off for that long after each boot
+        if timeout == 0 or timeout > 60:
+            self.saved_timeout = timeout
+            if ap_param_set(self.ap, "SERIAL_PASSTIMO", self.safety_timeout) != self.safety_timeout:
+                self.log("could not set SERIAL_PASSTIMO")
+                return False
+        if ap_param_set(self.ap, "SERIAL_PASS1", 0) != 0:
+            self.log("could not set SERIAL_PASS1")
+            self.stop()
+            return False
+        self.active = True
+        if ap_param_set(self.ap, "SERIAL_PASS2", self.gimbal_serial) != self.gimbal_serial:
+            self.log("could not set SERIAL_PASS2")
+            self.stop()
+            return False
+        # the autopilot takes over the ports one second after the parameter is set
+        time.sleep(2)
+        return True
+
+    def stop(self):
+        """End the passthrough and leave the autopilot's saved parameters as they were."""
+        ok = True
+        if self.active:
+            if ap_param_set(self.ap, "SERIAL_PASS2", -1, timeout=6) != -1:
+                self.log("could not set SERIAL_PASS2 back to -1; the autopilot ends the "
+                         "passthrough by itself after SERIAL_PASSTIMO seconds")
+                ok = False
+            else:
+                self.active = False
+        if self.saved_timeout is not None:
+            if ap_param_set(self.ap, "SERIAL_PASSTIMO", self.saved_timeout) == self.saved_timeout:
+                self.saved_timeout = None
+            else:
+                self.log("could not restore SERIAL_PASSTIMO")
+                ok = False
+        return ok
+
+
+# ---------------------------------------------------------------- gimbal (USB, through passthrough)
+
+def open_gimbal_link(usb_dev):
+    # the gimbal tools have always sent as the gimbal's own component id
+    return Link(usb_dev, USB_BAUD, src_component=GIMBAL_COMPID)
+
+
+def is_gimbal(msg):
+    return msg.get_srcComponent() == GIMBAL_COMPID
+
+
+def version_from_param(value):
+    b = struct.unpack("4b", struct.pack(">f", value))
+    return "%d.%d.%d" % (b[0], b[1], b[2])
+
+
+def probe(g, timeout=6):
+    """Find out what the gimbal is running.
+
+    Returns ("app", "x.y.z"), ("bootloader", handshake message) or (None, None).
+    """
+    end = time.time() + timeout
+    while time.time() < end:
+        # the heartbeat also keeps the passthrough alive
+        g.mav.heartbeat_send(mavlink.MAV_TYPE_GCS, mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+        g.mav.param_request_read_send(1, GIMBAL_COMPID, param_id("GMB_SWVER"), -1)
+        t1 = time.time() + 1
+        while time.time() < t1:
+            msg = g.recv(t1 - time.time())
+            if msg is None or not is_gimbal(msg):
+                continue
+            kind = msg.get_type()
+            if kind == "DATA_TRANSMISSION_HANDSHAKE":
+                return "bootloader", msg
+            if kind == "PARAM_VALUE" and param_name(msg) == "GMB_SWVER":
+                return "app", version_from_param(msg.param_value)
+    return None, None
+
+
+def _handshake(g, timeout):
+    return g.recv_match(lambda m: is_gimbal(m) and m.get_type() == "DATA_TRANSMISSION_HANDSHAKE",
+                        timeout)
+
+
+def flash(g, image_path, log=None, progress=None, quiet_limit=30):
+    """Load a firmware file into the gimbal. Returns (True, new version or None) or (False, reason)."""
+    log = log or Log()
+    fw = load_firmware(image_path)
+    binary, checksum = append_checksum(fw["binary"])
+
+    h = _handshake(g, 3)
+    if h is None or h.width == EXIT_MAGIC_WIDTH:
+        log("asking the gimbal firmware to restart into its bootloader")
+        for _ in range(5):
+            g.mav.data_transmission_handshake_send(mavlink.MAVLINK_TYPE_UINT16_T, SIZE_MAGIC,
+                                                   0, 0, 0, 0, 0)
+            h = _handshake(g, 3)
+            if h is not None and h.width != EXIT_MAGIC_WIDTH:
+                break
+    if h is None:
+        return False, "no bootloader handshake"
+
+    block = h.payload
+    if block <= 0 or block > ENCAPSULATED_DATA_FIELD:
+        return False, "bootloader asked for blocks of %d bytes" % block
+    total = (len(binary) + block - 1) // block
+    log("bootloader %d.%d, %d bytes in %d blocks of %d, checksum 0x%04X"
+        % (h.height >> 8, h.height & 0xFF, len(binary), total, block, checksum))
+
+    # Send each block the bootloader asks for. It erases the flash after block 0, which takes up to
+    # 12 s with no handshakes; a heartbeat each quiet second keeps the passthrough alive (the
+    # bootloader ignores heartbeats). We only finish once it asks for block number `total`.
+    quiet = 0
+    t0 = time.time()
+    while True:
+        if h is None:
+            quiet += 1
+            if quiet > quiet_limit:
+                return False, "bootloader went quiet"
+            g.mav.heartbeat_send(mavlink.MAV_TYPE_GCS, mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
+        elif h.width != EXIT_MAGIC_WIDTH:
+            quiet = 0
+            seq = h.width
+            if seq >= total:
+                break
+            data = list(binary[seq * block:(seq + 1) * block])
+            data.extend([0] * (ENCAPSULATED_DATA_FIELD - len(data)))
+            g.mav.encapsulated_data_send(seq, data)
+            if progress:
+                progress(seq, total)
+        h = _handshake(g, 1)
+    log("all %d blocks accepted in %.0f s" % (total, time.time() - t0))
+
+    # Ask the bootloader to start the application; it answers width 0xFFFF and resets.
+    confirmed = False
+    end = time.time() + 6
+    while time.time() < end and not confirmed:
+        g.mav.data_transmission_handshake_send(mavlink.MAVLINK_TYPE_UINT16_T, 0, 0, 0, 0, 0, 0)
+        r = _handshake(g, 0.5)
+        if r is not None and r.width == EXIT_MAGIC_WIDTH:
+            confirmed = True
+    if not confirmed:
+        return False, "bootloader did not confirm the start of the application"
+
+    time.sleep(2)
+    state, info = probe(g, timeout=15)
+    if state == "app":
+        return True, info
+    if state == "bootloader":
+        return False, "gimbal restarted into its bootloader (image rejected)"
+    return False, "no answer from the gimbal after the update"

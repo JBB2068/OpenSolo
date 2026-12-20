@@ -1,7 +1,7 @@
 #!/usr/bin/env python
+from __future__ import print_function
 
-import subprocess, sys, os, time, glob, argparse, clock
-from datetime import datetime
+import subprocess, sys, os, time, glob, argparse, clock, signal, ConfigParser
 from re import search
 from json import loads
 SELECT_GPIO = "21"
@@ -9,6 +9,11 @@ ENABLE_GPIO = "19"
 
 firmware_ext = "ax"
 version_file = "/AXON_VERSION"
+sololink_conf = "/etc/sololink.conf"
+
+# The whole check and update must finish in this many seconds. A gimbal stuck in its bootloader
+# used to keep the old loader waiting forever, so the Solo never finished booting.
+OVERALL_TIMEOUT = 600
 
 def setGPIODir(gpio, direction):
     dir_fd = open("/sys/class/gpio/gpio"+str(gpio)+"/direction", "w")
@@ -52,11 +57,23 @@ def removeVerFile():
     except Exception:
         pass
 
+cleanup_actions = []
+
 def disconnectAndExit():
+    for action in reversed(cleanup_actions):
+        try:
+            action()
+        except Exception as e:
+            print("cleanup failed: %s" % e)
+    del cleanup_actions[:]
     openSetClose(ENABLE_GPIO, "1") # disable
     openSetClose(SELECT_GPIO, "0") # uninit
     os.system("echo none > /sys/class/leds/user2/trigger")
     sys.exit()
+
+def overallTimeout(signum, frame):
+    print("Gimbal update took longer than %d s, giving up" % OVERALL_TIMEOUT)
+    disconnectAndExit()
 
 # return a matching file, or None
 def glob_file(pattern):
@@ -84,11 +101,151 @@ def create_usb_serial(timeout=2):
     dev_name = glob_file(dev_pattern_usb)
     return dev_name
 
-# Bootloading process
-print("Gimbal update startup script v1.1.8")
+def versionTuple(text):
+    """"1.4.0" -> (1, 4, 0); None if it isn't a version."""
+    try:
+        return tuple(int(x) for x in str(text).split(".")[:3])
+    except Exception:
+        return None
+
+def needsUpdate(current, available, forced):
+    """Update when forced, when the version is unknown, or when the gimbal runs an older version
+    than the file in /firmware (so every gimbal below 1.4.0 gets the MAVLink2 firmware). A gimbal
+    running a newer version is left alone; pass a file on the command line to downgrade."""
+    if forced:
+        return True
+    cur, avail = versionTuple(current), versionTuple(available)
+    if cur is None or avail is None:
+        return True
+    if cur > avail:
+        print("Gimbal runs %s, newer than %s in /firmware: not downgrading" % (current, available))
+    return cur < avail
+
+def solo_config():
+    config = ConfigParser.SafeConfigParser()
+    config.optionxform = str
+    config.read(sololink_conf)
+    def get(name, default=None):
+        try:
+            return config.get("solo", name)
+        except Exception:
+            return default
+    return get
+
+# ---------------------------------------------------------------- passthrough update (Copter 4.x)
+
+def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
+    """Check and, if needed, update the gimbal through the autopilot's serial passthrough.
+
+    Returns True when it finished (whatever the outcome), False when the passthrough could not be
+    set up, so the caller can fall back to the old way."""
+    sys.path.insert(0, "/usr/bin/gimbal")
+    import gimbal_passthrough as gp
+
+    get = solo_config()
+    telem_dev = get("telemDev")
+    try:
+        telem_baud = int(get("telemBaud"))
+    except Exception:
+        telem_baud = None
+    rtscts = str(get("telemFlow", "True")).lower() in ("true", "1", "yes", "on")
+    try:
+        gimbal_serial = int(get("gimbalSerial", "4"))
+    except Exception:
+        gimbal_serial = 4
+    if telem_dev is None or telem_baud is None:
+        print("telemDev / telemBaud missing from %s" % sololink_conf)
+        return False
+
+    try:
+        ap = gp.Link(telem_dev, telem_baud, rtscts=rtscts)
+    except Exception as e:
+        print("Cannot open %s: %s" % (telem_dev, e))
+        return False
+    cleanup_actions.append(ap.close)
+
+    passthrough = gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
+    # registered first, so it runs after the gimbal link is closed
+    cleanup_actions.append(passthrough.stop)
+    if not passthrough.start():
+        print("Could not set up the autopilot's serial passthrough")
+        return False
+    print("Autopilot passthrough USB <-> SERIAL%d on" % gimbal_serial)
+
+    g = gp.open_gimbal_link(pixhawk_usb)
+    cleanup_actions.append(g.close)
+
+    state, info = gp.probe(g)
+    if state is None:
+        print("No gimbal found")
+        removeVerFile()
+        return True
+    if state == "bootloader":
+        print("Gimbal is in its bootloader")
+        semver = None
+    else:
+        semver = info
+        print("Current gimbal software version %s" % semver)
+        if g.mavlink2_seen:
+            print("Gimbal is talking MAVLink2")
+        if not needsUpdate(semver, AxonVersion, forced):
+            print("Gimbal firmware is current, not updating.")
+            writeVerFile(AxonVersion, AxonRelease)
+            return True
+
+    print("Loading file %s" % os.path.abspath(latest))
+    def progress(seq, total):
+        if seq % 25 == 0:
+            print("  block %d / %d" % (seq, total))
+    ok, info = gp.flash(g, latest, log=lambda t: print(t), progress=progress)
+    if ok:
+        print("Succesfully updated the gimbal, now running %s" % info)
+        writeVerFile(AxonVersion, AxonRelease)
+    else:
+        print("Unable to update the gimbal: %s" % info)
+        removeVerFile()
+    return True
+
+# ---------------------------------------------------------------- the old way (Copter 3.x)
+
+def legacyUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
+    semver = "unknown"
+    try:
+        output = subprocess.check_output(["/usr/bin/gimbal_setup", "--port=%s" % pixhawk_usb])
+        print(output.strip())
+        version = search(r"v(\d+.\d+.\d+)", output)
+        if version:
+            semver = version.group(1)
+    except Exception:
+        print("Failed to find an attached gimbal, exiting")
+        removeVerFile()
+        return
+
+    print("Current gimbal software version %s" % semver)
+
+    # Quit early if the gimbal version is the latest (unless called directly with a firmware)
+    if not needsUpdate(semver, AxonVersion, forced):
+        print("Gimbal firmware is current, not updating.")
+        writeVerFile(AxonVersion, AxonRelease)
+        return
+
+    print("Loading file %s" % (os.path.abspath(latest)))
+    ret = subprocess.call(["/usr/bin/gimbal_setup", "--port=%s" % pixhawk_usb, latest])
+    if ret != 0:
+        print("Unable to update the gimbal, closing")
+    else:
+        print("Succesfully updated the gimbal")
+        writeVerFile(AxonVersion, AxonRelease)
+
+
+# ---------------------------------------------------------------- main
+
+print("Gimbal update startup script v2.0.0")
 
 parser = argparse.ArgumentParser()
 parser.add_argument("file_specified", nargs='?')
+parser.add_argument("--legacy", action="store_true",
+                    help="use the old loader through the autopilot (Copter 3.x)")
 args = parser.parse_args()
 
 if args.file_specified and not os.path.isfile(args.file_specified):
@@ -118,6 +275,9 @@ latest_json = loads(open(latest).read())
 AxonVersion = latest_json['version']
 AxonRelease = latest_json['release']
 
+signal.signal(signal.SIGALRM, overallTimeout)
+signal.alarm(OVERALL_TIMEOUT)
+
 # Set the LED to a blink pattern so the user knows we're updating
 os.system("echo timer > /sys/class/leds/user2/trigger")
 os.system("echo 1000 > /sys/class/leds/user2/delay_on")
@@ -130,36 +290,16 @@ if pixhawk_usb is None:
 else:
     print("Pixhawk found on USB")
 
-semver = "unknown"
-try:
-    output = subprocess.check_output(["/usr/bin/gimbal_setup", "--port=%s" % pixhawk_usb])
-    print(output.strip())
-    version = search(ur"v(\d+.\d+.\d+)", output)
-    if version:
-        semver = version.group(1)
-except Exception:
-    print("Failed to find an attached gimbal, exiting")
-    removeVerFile()
-    disconnectAndExit()
-
-print("Current gimbal software version %s" % semver)
-
-# Quit early if the gimbal version is the latest (unless called directly with a firmware)
-if semver == AxonVersion and not args.file_specified:
-    print("Gimbal firmware is current, not updating.")
-    writeVerFile(AxonVersion, AxonRelease)
-    disconnectAndExit()
-
-print("Loading file %s" % (os.path.abspath(latest)))
-
-# Bootload the gimbal now
-ret = subprocess.call(["/usr/bin/gimbal_setup", "--port=%s" % pixhawk_usb, latest])
-
-if ret != 0:
-    print("Unable to update the gimbal, closing")
-else:
-    print("Succesfully updated the gimbal")
-    writeVerFile(AxonVersion, AxonRelease)
+forced = bool(args.file_specified)
+done = False
+if not args.legacy:
+    try:
+        done = passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced)
+    except Exception as e:
+        print("Passthrough update failed: %s" % e)
+        done = True    # don't try the old way on a half-finished passthrough session
+if not done:
+    print("Using the old loader through the autopilot")
+    legacyUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced)
 
 disconnectAndExit()
-
