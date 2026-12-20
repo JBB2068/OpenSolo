@@ -82,7 +82,8 @@ void PacketHandler::downHandler(int ser_fd, uint32_t debug)
 
     // Attempt to receive data.  This should be good since we got here from
     // a select()
-    recvlen = recvfrom(_sock_fd, &buf[1], BUFSIZE, 0, (struct sockaddr *)&_sock, &addrlen);
+    // buf[0] holds the packet id, so only BUFSIZE - 1 bytes are left
+    recvlen = recvfrom(_sock_fd, &buf[1], BUFSIZE - 1, 0, (struct sockaddr *)&_sock, &addrlen);
 
 #ifdef INCLUDE_SERIAL_LOG
     extern SerialLog *serialLog;
