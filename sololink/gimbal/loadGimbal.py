@@ -9,6 +9,7 @@ ENABLE_GPIO = "19"
 
 firmware_ext = "ax"
 version_file = "/AXON_VERSION"
+SOLO_MOUNT_TYPE = 2  # ArduPilot MNT1_TYPE / MNT_TYPE for the 3DR Solo gimbal
 sololink_conf = "/etc/sololink.conf"
 
 # The whole check and update must finish in this many seconds. A gimbal stuck in its bootloader
@@ -172,6 +173,23 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         print("Autopilot is armed, not touching the gimbal")
         return True
 
+    # Only a 3DR Solo gimbal (mount type 2) on a MAVLink port is ours to check. With no mount, or
+    # another gimbal such as a SIYI (its own mount type and serial protocol), leave it alone.
+    mount_type = gp.ap_param_get(ap, "MNT1_TYPE")
+    if mount_type is None:
+        mount_type = gp.ap_param_get(ap, "MNT_TYPE")  # before Copter 4.2
+    if mount_type is None or int(mount_type) != SOLO_MOUNT_TYPE:
+        print("No Solo gimbal configured on the autopilot (mount type %s), nothing to do"
+              % (None if mount_type is None else int(mount_type)))
+        removeVerFile()
+        return True
+    protocol = gp.ap_param_get(ap, "SERIAL%d_PROTOCOL" % gimbal_serial)
+    if protocol is None or int(protocol) not in (1, 2):
+        print("SERIAL%d is not a MAVLink port (protocol %s), not touching it"
+              % (gimbal_serial, None if protocol is None else int(protocol)))
+        removeVerFile()
+        return True
+
     # Ask the gimbal its version over telemetry first: the autopilot routes that request to the
     # gimbal and its answer back. Only an update (or a gimbal that doesn't answer) needs the
     # passthrough, and with it the autopilot reboot afterwards.
@@ -191,8 +209,11 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
     # (and its USB went dead) until it rebooted: the gimbal then held level but ignored pitch.
     # So once a passthrough has run, reboot the autopilot at the end. Registered before the
     # passthrough's own cleanup, so it runs after it.
+    found = [False]  # a gimbal answered through the passthrough
+
     def reboot_if_used():
-        if passthrough.used:
+        # with no gimbal on the port there is no gimbal link to restore, so no reboot
+        if passthrough.used and found[0]:
             gp.reboot_autopilot(ap, log=lambda t: print(t))
     cleanup_actions.append(reboot_if_used)
 
@@ -224,6 +245,7 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         print("No gimbal found")
         removeVerFile()
         return True
+    found[0] = True
     if state == "bootloader":
         print("Gimbal is in its bootloader")
         semver = None

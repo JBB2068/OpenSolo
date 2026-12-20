@@ -424,8 +424,13 @@ def probe(g, timeout=45):
     version request, ("bootloader", handshake message) or (None, None).
     """
     heard_app = False
-    end = time.time() + timeout
+    start = time.time()
+    end = start + timeout
     while time.time() < end:
+        # nothing at all from the port: no gimbal attached (a gimbal sends many messages a second,
+        # its bootloader a handshake a second), so don't wait the full time
+        if g.bytes_in == 0 and time.time() - start > 8:
+            break
         # the heartbeat also keeps the passthrough alive
         g.mav.heartbeat_send(mavlink.MAV_TYPE_GCS, mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0)
         g.mav.param_request_read_send(1, GIMBAL_COMPID, param_id("GMB_SWVER"), -1)
