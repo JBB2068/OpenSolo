@@ -85,6 +85,14 @@ class Link(object):
         self.port = serial.Serial(dev, baud, timeout=0.05, rtscts=rtscts)
         self.mav = mavlink.MAVLink(_Writer(self.port), GCS_SYSID, src_component)
         self.mav.robust_parsing = True
+        self.reset()
+
+    def reset(self):
+        """Drop everything received so far and start the counters again."""
+        try:
+            self.port.reset_input_buffer()
+        except AttributeError:
+            self.port.flushInput()  # pyserial 2.x
         self.buf = bytearray()
         self.queue = []
         self.mavlink2_seen = False
@@ -93,11 +101,13 @@ class Link(object):
         self.first_bytes = bytearray()
         self.frames = {}
         self.decoded = {}
+        self.texts = []
 
     def stats(self):
-        return ("%d bytes in; decoded: %s; frames seen (version sysid/compid #msgid): %s; "
-                "first bytes: %s" % (self.bytes_in, self.decoded, self.frames,
-                                     " ".join("%02x" % b for b in self.first_bytes)))
+        return ("%d bytes in; decoded: %s; status texts: %s; frames seen (version sysid/compid "
+                "#msgid): %s; first bytes: %s"
+                % (self.bytes_in, self.decoded, self.texts, self.frames,
+                   " ".join("%02x" % b for b in self.first_bytes)))
 
     def _count(self, version, sysid, compid, msgid):
         key = "v%d %d/%d #%d" % (version, sysid, compid, msgid)
@@ -127,6 +137,12 @@ class Link(object):
             return None
         key = "%d/%d %s" % (msg.get_srcSystem(), msg.get_srcComponent(), msg.get_type())
         self.decoded[key] = self.decoded.get(key, 0) + 1
+        if msg.get_type() == "STATUSTEXT" and len(self.texts) < 10:
+            text = msg.text
+            if not isinstance(text, str):
+                text = text.decode("ascii", "replace")
+            self.texts.append("%d/%d: %s" % (msg.get_srcSystem(), msg.get_srcComponent(),
+                                             text.rstrip("\x00")))
         return msg
 
     def _parse(self):
@@ -267,8 +283,22 @@ class Passthrough(object):
         self.saved_timeout = None
         self.active = False
 
-    def start(self):
-        timeout = ap_param_get(self.ap, "SERIAL_PASSTIMO")
+    def start(self, link=None):
+        """Turn the passthrough on, with the parameters sent over `link` (default: telemetry).
+
+        On the bench (Copter 4.3) the passthrough only worked when it was set up over the USB
+        link itself, as the gimbal tools always did; set up over telemetry, it timed out.
+        """
+        ap = link or self.ap
+        comp = ap.mav.srcComponent
+        ap.mav.srcComponent = GCS_COMPID
+        try:
+            return self._start(ap)
+        finally:
+            ap.mav.srcComponent = comp
+
+    def _start(self, ap):
+        timeout = ap_param_get(ap, "SERIAL_PASSTIMO")
         if timeout is None:
             self.log("autopilot has no SERIAL_PASSTIMO (no passthrough support?)")
             return False
@@ -278,15 +308,15 @@ class Passthrough(object):
         # an interrupted run would then never end.
         if timeout != self.safety_timeout:
             self.saved_timeout = timeout
-            if ap_param_set(self.ap, "SERIAL_PASSTIMO", self.safety_timeout) != self.safety_timeout:
+            if ap_param_set(ap, "SERIAL_PASSTIMO", self.safety_timeout) != self.safety_timeout:
                 self.log("could not set SERIAL_PASSTIMO")
                 return False
-        if ap_param_set(self.ap, "SERIAL_PASS1", 0) != 0:
+        if ap_param_set(ap, "SERIAL_PASS1", 0) != 0:
             self.log("could not set SERIAL_PASS1")
             self.stop()
             return False
         self.active = True
-        if ap_param_set(self.ap, "SERIAL_PASS2", self.gimbal_serial) != self.gimbal_serial:
+        if ap_param_set(ap, "SERIAL_PASS2", self.gimbal_serial) != self.gimbal_serial:
             self.log("could not set SERIAL_PASS2")
             self.stop()
             return False
@@ -329,7 +359,8 @@ def version_from_param(value):
     return "%d.%d.%d" % (b[0], b[1], b[2])
 
 
-def probe(g, timeout=15):
+def probe(g, timeout=45):
+    # 45 s: the gimbal firmware ignores requests while it sends its parameter list (~25 s)
     """Find out what the gimbal is running.
 
     Returns ("app", "x.y.z"), ("app", None) when the firmware is heard but doesn't answer the
@@ -372,13 +403,18 @@ def flash(g, image_path, log=None, progress=None, quiet_limit=30):
 
     h = _handshake(g, 3)
     if h is None or h.width == EXIT_MAGIC_WIDTH:
+        # The firmware ignores all input while it sends its parameter list (which the autopilot
+        # may have asked for just before the passthrough started; ~2 parameters a second), so
+        # keep asking for up to a minute.
         log("asking the gimbal firmware to restart into its bootloader")
-        for _ in range(5):
+        end = time.time() + 60
+        while time.time() < end:
             g.mav.data_transmission_handshake_send(mavlink.MAVLINK_TYPE_UINT16_T, SIZE_MAGIC,
                                                    0, 0, 0, 0, 0)
-            h = _handshake(g, 3)
+            h = _handshake(g, 2)
             if h is not None and h.width != EXIT_MAGIC_WIDTH:
                 break
+            h = None
     if h is None:
         return False, "no bootloader handshake"
 

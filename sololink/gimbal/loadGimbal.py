@@ -167,13 +167,19 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
     passthrough = gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
     # registered first, so it runs after the gimbal link is closed
     cleanup_actions.append(passthrough.stop)
-    if not passthrough.start():
+
+    # Open USB at the gimbal's baud before the passthrough starts: the autopilot gives the gimbal
+    # port the baud the host has set on USB at that moment.
+    g = gp.open_gimbal_link(pixhawk_usb)
+    cleanup_actions.append(g.close)
+
+    # set it up over USB itself (what works on Copter 4.3), else over telemetry
+    if not (passthrough.start(g) or passthrough.start()):
         print("Could not set up the autopilot's serial passthrough")
         return False
     print("Autopilot passthrough USB <-> SERIAL%d on" % gimbal_serial)
-
-    g = gp.open_gimbal_link(pixhawk_usb)
-    cleanup_actions.append(g.close)
+    # forget what the autopilot itself sent on USB before the passthrough took over
+    g.reset()
 
     state, info = gp.probe(g)
     print("From the gimbal port: %s" % g.stats())
