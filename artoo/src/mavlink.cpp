@@ -5,6 +5,20 @@
 mavlink_message_t Mavlink::currentMsg;
 mavlink_status_t Mavlink::status;
 
+/*
+ * MAVLink1 / MAVLink2 (same policy as ArduPilot and sololink):
+ * we send MAVLink1 until a MAVLink2 frame arrives from the Solo, then MAVLink2.
+ * Older Solo software only reads MAVLink1, newer Solo software passes MAVLink2
+ * through to us only when it can take MAVLink2 back.
+ */
+namespace {
+struct StartOnMavlink1 {
+    StartOnMavlink1() {
+        mavlink_set_proto_version(MAVLINK_COMM_0, 1);
+    }
+} startOnMavlink1;
+}
+
 void Mavlink::onMavlinkData(const uint8_t *bytes, unsigned len)
 {
     /*
@@ -16,6 +30,10 @@ void Mavlink::onMavlinkData(const uint8_t *bytes, unsigned len)
 
     for (unsigned i = 0; i < len; ++i) {
         if (mavlink_parse_char(MAVLINK_COMM_0, bytes[i], &currentMsg, &status)) {
+
+            if (currentMsg.magic == MAVLINK_STX && mavlink_get_proto_version(MAVLINK_COMM_0) == 1) {
+                mavlink_set_proto_version(MAVLINK_COMM_0, 2);
+            }
 
             if (msgIsFromPixhawk(currentMsg)) {
                 FlightManager::instance.onPixhawkMavlinkMsg(&currentMsg);

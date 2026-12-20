@@ -2,7 +2,6 @@
 #define _MAVLINK_H
 
 #include "mavlink/c_library/ardupilotmega/mavlink.h"
-#include "mavlink/c_library/common/mavlink.h"
 
 #include "hostprotocol.h"
 
