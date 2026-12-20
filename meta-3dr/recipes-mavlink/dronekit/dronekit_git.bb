@@ -5,7 +5,9 @@ LICENSE = "GPLv3"
 LIC_FILES_CHKSUM = "file://LICENSE;md5=d2794c0df5b907fdace235a619d80314"
 
 SRCREV = "v2.4.0"
-SRC_URI = "git://github.com/dronekit/dronekit-python;protocol=http"
+SRC_URI = "git://github.com/dronekit/dronekit-python;protocol=http \
+           file://0001-mavlink-pass-send-arguments-through.patch \
+          "
 
 PV = "2.4.0"
 S = "${WORKDIR}/git"

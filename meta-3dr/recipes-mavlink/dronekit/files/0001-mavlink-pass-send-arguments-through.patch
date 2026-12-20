@@ -1,0 +1,29 @@
+From: Open Solo <opensolo@users.noreply.github.com>
+Subject: [PATCH] mavlink: pass send() arguments through the fix_targets wrapper
+
+pymavlink 2.x calls MAVLink.send(msg, force_mavlink1=...) from every
+*_send() helper. DroneKit 2.4.0 wraps send() with a function that takes
+only the message, so the first heartbeat raised TypeError, the receive
+thread died and connect() failed with "Timeout in initializing
+connection". Newer DroneKit releases pass the arguments through the
+same way.
+
+---
+ dronekit/mavlink.py | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/dronekit/mavlink.py b/dronekit/mavlink.py
+--- a/dronekit/mavlink.py
++++ b/dronekit/mavlink.py
+@@ -52,9 +52,9 @@
+         # Monkey-patch MAVLink object for fix_targets.
+         sendfn = self.master.mav.send
+
+-        def newsendfn(mavmsg):
++        def newsendfn(mavmsg, *args, **kwargs):
+             self.fix_targets(mavmsg)
+-            return sendfn(mavmsg)
++            return sendfn(mavmsg, *args, **kwargs)
+
+         self.master.mav.send = newsendfn
+
