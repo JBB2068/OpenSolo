@@ -8,8 +8,11 @@ mavlink_status_t Mavlink::status;
 /*
  * MAVLink1 / MAVLink2 (same policy as ArduPilot and sololink):
  * we send MAVLink1 until a MAVLink2 frame arrives from the Solo, then MAVLink2.
- * Older Solo software only reads MAVLink1, newer Solo software passes MAVLink2
- * through to us only when it can take MAVLink2 back.
+ * Solo software before 4.1.0 drops anything but MAVLink1 on its way to the
+ * autopilot and never sends us MAVLink2, so with it we stay on MAVLink1.
+ * The parser reads both versions either way.
+ *
+ * Runs from the init_array (see stm32/setup.cpp), before any message is sent.
  */
 namespace {
 struct StartOnMavlink1 {
@@ -31,6 +34,7 @@ void Mavlink::onMavlinkData(const uint8_t *bytes, unsigned len)
     for (unsigned i = 0; i < len; ++i) {
         if (mavlink_parse_char(MAVLINK_COMM_0, bytes[i], &currentMsg, &status)) {
 
+            // the Solo sent MAVLink2, so it takes MAVLink2 back
             if (currentMsg.magic == MAVLINK_STX && mavlink_get_proto_version(MAVLINK_COMM_0) == 1) {
                 mavlink_set_proto_version(MAVLINK_COMM_0, 2);
             }

@@ -28,7 +28,6 @@
 #include "util.h"
 #include "RcLock.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
-#include "../mavlink/c_library/common/mavlink.h"
 #include "../mavlink/mavlink_frame.h"
 #include "../ini/cpp/INIReader.h"
 #include <signal.h>
@@ -703,8 +702,8 @@ void *upstream_task(void *)
                 }
 
                 if (client != NULL) {
-                    set_seen_sysid_compid_from_client(mav_frame_sysid(frame), mav_frame_compid(frame),
-                                                      client);
+                    set_seen_sysid_compid_from_client(mav_frame_sysid(frame),
+                                                      mav_frame_compid(frame), client);
                 }
             } // sanity checked as possibly good mavlink message
 
@@ -894,20 +893,25 @@ bool artoo_should_get_msg(const mavlink_message_t &msg)
 }
 
 /***********************************************************************
- The controller (Artoo's STM32 and the controller-side telemetry that the
- app talks to) only reads MAVLink1 today. Unless artooMavlink2 is set in
- sololink.conf, MAVLink2 frames for it are re-packed as MAVLink1: the
- payload is padded back to the message's base length (MAVLink2 trims
- trailing zeros, extension fields are dropped) and the checksum redone.
- Messages with ids above 255 have no MAVLink1 form and are not sent to it.
- Returns the new length in out, or 0 to skip the message.
+ Controller software before Open Solo 4.1.0 (Artoo's STM32 firmware and the
+ controller-side telemetry that the app talks to) reads only MAVLink1.
+ artooMavlink2 in sololink.conf says whether the paired controller reads
+ MAVLink2. If it does not, MAVLink2 frames for it are re-packed as
+ MAVLink1: the payload is padded back to the message's base length
+ (MAVLink2 trims trailing zeros, extension fields are dropped) and the
+ checksum redone. Messages with ids above 255 have no MAVLink1 form and are
+ not sent to it.
+
+ Returns the frame to send in *out and its length, or 0 to skip the
+ message. *out is either frame itself (no change needed) or buf.
 ***********************************************************************/
 static bool artooMavlink2 = false;
 
-int artoo_frame(const mavlink_message_t &msg, const uint8_t *frame, int frameLen, uint8_t *out)
+static int artoo_frame(const mavlink_message_t &msg, const uint8_t *frame, int frameLen,
+                       uint8_t *buf, const uint8_t **out)
 {
     if (artooMavlink2 || msg.magic != MAVLINK_STX) {
-        memcpy(out, frame, frameLen);
+        *out = frame;
         return frameLen;
     }
     if (msg.msgid > 255)
@@ -915,24 +919,25 @@ int artoo_frame(const mavlink_message_t &msg, const uint8_t *frame, int frameLen
     const mavlink_msg_entry_t *entry = mavlink_get_msg_entry(msg.msgid);
     if (entry == NULL)
         return 0;
-    uint8_t len = entry->min_msg_len;
-    const uint8_t *payload = (const uint8_t *)_MAV_PAYLOAD(&msg);
-    out[0] = MAVLINK_STX_MAVLINK1;
-    out[1] = len;
-    out[2] = msg.seq;
-    out[3] = msg.sysid;
-    out[4] = msg.compid;
-    out[5] = (uint8_t)msg.msgid;
-    uint8_t n = msg.len < len ? msg.len : len;
-    memcpy(&out[6], payload, n);
-    memset(&out[6 + n], 0, len - n);
+    const uint8_t len = entry->min_msg_len;
+    const uint8_t n = msg.len < len ? msg.len : len;
+    buf[0] = MAVLINK_STX_MAVLINK1;
+    buf[1] = len;
+    buf[2] = msg.seq;
+    buf[3] = msg.sysid;
+    buf[4] = msg.compid;
+    buf[5] = (uint8_t)msg.msgid;
+    memcpy(&buf[MAV_V1_HEADER_LEN], _MAV_PAYLOAD(&msg), n);
+    memset(&buf[MAV_V1_HEADER_LEN + n], 0, len - n);
+    // checksum covers everything after the start byte, then CRC_EXTRA
     uint16_t crc;
     crc_init(&crc);
-    crc_accumulate_buffer(&crc, (const char *)&out[1], 5 + len);
+    crc_accumulate_buffer(&crc, (const char *)&buf[1], MAV_V1_HEADER_LEN - 1 + len);
     crc_accumulate(entry->crc_extra, &crc);
-    out[6 + len] = crc & 0xff;
-    out[7 + len] = crc >> 8;
-    return 8 + len;
+    buf[MAV_V1_HEADER_LEN + len] = crc & 0xff;
+    buf[MAV_V1_HEADER_LEN + len + 1] = crc >> 8;
+    *out = buf;
+    return MAV_V1_HEADER_LEN + len + MAV_CRC_LEN;
 }
 
 void *downstream_task(void *)
@@ -1070,10 +1075,11 @@ void *downstream_task(void *)
 
                             // Start with the artoo
                             uint8_t artoo_buf[MAVLINK_MAX_PACKET_LEN];
+                            const uint8_t *artoo_msg = NULL;
                             int artooLen = 0;
                             if (artoo_should_get_msg(msg))
                                 artooLen = artoo_frame(msg, (const uint8_t *)mav_msg_buf,
-                                                       messageLen, artoo_buf);
+                                                       messageLen, artoo_buf, &artoo_msg);
                             if (artooLen > 0) {
                                 /* If there isn't enough room in the LinkPacket to store this
                                  * message,
@@ -1117,7 +1123,7 @@ void *downstream_task(void *)
                                 }
 
                                 /* Put the packet into our packet buffer */
-                                memcpy(p_packet_payload, artoo_buf, artooLen);
+                                memcpy(p_packet_payload, artoo_msg, artooLen);
                                 p_packet_payload += artooLen;
 
                                 /* If this is the first packet, set the timestamp */
@@ -1449,8 +1455,8 @@ int main(void)
 
     // MAVLink2 to the controller only once its software reads it (see artoo_frame)
     artooMavlink2 = reader.GetBoolean("solo", "artooMavlink2", false);
-    syslog(LOG_INFO, "controller link: %s", artooMavlink2 ? "MAVLink2 passed through"
-                                                         : "MAVLink2 re-packed as MAVLink1");
+    syslog(LOG_INFO, "controller link: %s",
+           artooMavlink2 ? "MAVLink2 passed through" : "MAVLink2 re-packed as MAVLink1");
 
     /* Downstream telemetry TOS */
     int tos = reader.GetInteger("solo", "telemDownTos", 0x7f);

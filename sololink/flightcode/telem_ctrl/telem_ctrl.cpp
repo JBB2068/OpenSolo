@@ -628,27 +628,25 @@ static void *tlm_main(void *)
                 uint8_t *p_payload = packet.payload;
                 uint8_t *p_end = (uint8_t *)&packet + res;
                 while (p_payload < p_end) {
-                    // MAVLink1 or MAVLink2 frame (see mavlink_frame.h)
+                    // MAVLink1 or MAVLink2 frame (see mavlink_frame.h); a whole frame
+                    // always includes its header
                     unsigned frame_len = mav_frame_len(p_payload, p_end - p_payload);
-                    if (frame_len == 0 || frame_len > (unsigned)(p_end - p_payload) ||
-                        (p_end - p_payload) < (int)mav_header_len(p_payload))
+                    if (frame_len == 0 || frame_len > (unsigned)(p_end - p_payload))
                         break;
-                    unsigned hdr_len = mav_header_len(p_payload);
-                    uint8_t seq = p_payload[p_payload[0] == MAV_STX_V2 ? 4 : 2];
-                    uint8_t sys_id = mav_frame_sysid(p_payload);
-                    uint8_t comp_id = mav_frame_compid(p_payload);
 
-                    source_check(sys_id, comp_id, seq);
+                    source_check(mav_frame_sysid(p_payload), mav_frame_compid(p_payload),
+                                 mav_frame_seq(p_payload));
 
                     if (!got_gps_time && mav_frame_msgid(p_payload) == MAVLINK_MSG_ID_SYSTEM_TIME) {
                         // XXX hefty magic here
                         //   usec since unix epoch is the first 8 payload bytes, little-endian;
                         //   MAVLink2 may have trimmed trailing zero bytes
+                        const uint8_t *pl = p_payload + mav_header_len(p_payload);
+                        const unsigned pl_len = p_payload[1];
                         int b;
                         uint64_t time_us = 0;
-                        unsigned plen = p_payload[1];
                         for (b = 7; b >= 0; b--)
-                            time_us = time_us * 256 + ((unsigned)b < plen ? p_payload[hdr_len + b] : 0);
+                            time_us = time_us * 256 + ((unsigned)b < pl_len ? pl[b] : 0);
                         if (time_us != 0) {
                             char buf[32];
                             syslog(LOG_INFO, "gps time %s", clock_tostr_r(time_us, buf));

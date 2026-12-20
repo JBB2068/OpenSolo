@@ -19,7 +19,6 @@
 #include <poll.h>
 #include "util.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
-#include "../mavlink/c_library/common/mavlink.h"
 #include "../mavlink/mavlink_frame.h"
 #include <sstream>
 #include <signal.h>

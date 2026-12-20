@@ -16,9 +16,10 @@ passthrough and also clears the value the autopilot saved. SERIAL_PASSTIMO is a 
 this script dies, the autopilot ends the passthrough by itself after that many seconds without
 USB traffic.
 
-MAVLink: this works with MAVLink1 and MAVLink2 on either link, with the Solo's MAVLink1-only
-pymavlink. We always send MAVLink1, which every gimbal firmware and the autopilot accept. Received
-MAVLink2 frames of the few messages we read are converted to MAVLink1 before pymavlink decodes them.
+MAVLink: this works with MAVLink1 and MAVLink2 on either link, and with both the MAVLink1-only
+pymavlink of Open Solo 4.0 and the MAVLink2 pymavlink of 4.1. We always send MAVLink1, which every
+gimbal firmware and the autopilot accept. Received MAVLink2 frames of the few messages we read are
+converted to MAVLink1 before pymavlink's v1.0 dialect decodes them, so the same code runs on both.
 
 Flashing: same image preparation as firmware_loader.py, but the loader only finishes once the
 bootloader has asked for the block after the last one (it has accepted every block), and only

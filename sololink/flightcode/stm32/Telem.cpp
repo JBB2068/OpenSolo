@@ -9,7 +9,7 @@
 #include "SerialLog.h"
 #include "packetTypes.h"
 #include "net_wmm.h"
-#include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/c_library/ardupilotmega/mavlink.h"
 #include "../mavlink/mavlink_frame.h"
 #include "SLIP.h"
 #include "util.h"
@@ -34,9 +34,12 @@ void Telem::downHandler(int ser_fd, int verbosity)
     LinkPacket packet;
     socklen_t addrlen = sizeof(_sock);
     int recvlen;
-    char msg[1024];
     int encodedLen;
-    SLIPEncoder *slipEnc = new SLIPEncoder(msg, sizeof(msg));
+    // Made once: this used to allocate a new encoder for every packet and never free it.
+    // downHandler() only runs in stm32.cpp's downstream thread, so one instance (and one
+    // output buffer, which the encoder keeps a pointer to) is enough.
+    static char msg[1024];
+    static SLIPEncoder *slipEnc = new SLIPEncoder(msg, sizeof(msg));
     static uint64_t last_stm_recv_us = 0;
 
     // Attempt to receive data.  This should be good since we got here from

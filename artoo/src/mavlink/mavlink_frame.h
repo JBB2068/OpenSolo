@@ -64,6 +64,11 @@ static inline uint32_t mav_frame_msgid(const uint8_t *p)
     return p[5];
 }
 
+static inline uint8_t mav_frame_seq(const uint8_t *p)
+{
+    return p[0] == MAV_STX_V2 ? p[4] : p[2];
+}
+
 static inline uint8_t mav_frame_sysid(const uint8_t *p)
 {
     return p[0] == MAV_STX_V2 ? p[5] : p[3];
@@ -85,12 +90,14 @@ static inline void mav_compat_init(uint8_t chan)
 static inline void mav_compat_note_rx(const uint8_t *p, uint8_t tx_chan)
 {
     if (p[0] == MAV_STX_V2)
-        mavlink_get_channel_status((mavlink_channel_t)tx_chan)->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
+        mavlink_get_channel_status((mavlink_channel_t)tx_chan)->flags &=
+            ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
 }
 
 static inline int mav_compat_sending_v2(uint8_t chan)
 {
-    return !(mavlink_get_channel_status((mavlink_channel_t)chan)->flags & MAVLINK_STATUS_FLAG_OUT_MAVLINK1);
+    return !(mavlink_get_channel_status((mavlink_channel_t)chan)->flags &
+             MAVLINK_STATUS_FLAG_OUT_MAVLINK1);
 }
 #endif
 

@@ -73,6 +73,11 @@ rcSourceIps=10.1.1.1,127.0.0.1
 # Set system time from GPS when available
 useGpsTime=True
 
+# The controller reads MAVLink2 (Open Solo 4.1.0 or later on the controller).
+# Set False when pairing with an older controller: telem_forwarder then
+# converts MAVLink2 messages for it to MAVLink1.
+artooMavlink2=True
+
 # Throttle PWM mapping
 pwmInMinThrottle=1000
 pwmInMaxThrottle=2000

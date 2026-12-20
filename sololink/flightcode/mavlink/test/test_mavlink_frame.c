@@ -8,7 +8,13 @@
 #include "../mavlink_frame.h"
 
 static int failures;
-#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+#define CHECK(c)                                                                                   \
+    do {                                                                                           \
+        if (!(c)) {                                                                                \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);                                    \
+            failures++;                                                                            \
+        }                                                                                          \
+    } while (0)
 
 static unsigned pack_heartbeat(uint8_t *buf, int v1)
 {
@@ -63,12 +69,14 @@ int main(void)
     {
         mavlink_message_t msg;
         mavlink_get_channel_status(MAVLINK_COMM_1)->flags &= ~MAVLINK_STATUS_FLAG_OUT_MAVLINK1;
-        mavlink_msg_protocol_version_pack_chan(7, 9, MAVLINK_COMM_1, &msg, 200, 100, 200, NULL, NULL);
+        mavlink_msg_protocol_version_pack_chan(7, 9, MAVLINK_COMM_1, &msg, 200, 100, 200, NULL,
+                                               NULL);
         len = mavlink_msg_to_send_buffer(buf, &msg);
         CHECK(mav_frame_len(buf, len) == len);
         CHECK(mav_frame_msgid(buf) == MAVLINK_MSG_ID_PROTOCOL_VERSION);
         CHECK(MAVLINK_MSG_ID_PROTOCOL_VERSION > 255);
         CHECK(mav_frame_sysid(buf) == 7 && mav_frame_compid(buf) == 9);
+        CHECK(mav_frame_seq(buf) == msg.seq);
     }
 
     /* signed v2 frame: set the signed flag and append a 13-byte signature by hand */

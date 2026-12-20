@@ -8,7 +8,7 @@
 #include <linux/nl80211.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/c_library/ardupilotmega/mavlink.h"
 #include "../mavlink/mavlink_frame.h"
 #include "util.h"
 
