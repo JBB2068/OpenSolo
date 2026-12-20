@@ -176,6 +176,7 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
     cleanup_actions.append(g.close)
 
     state, info = gp.probe(g)
+    print("From the gimbal port: %s" % g.stats())
     if state is None:
         print("No gimbal found")
         removeVerFile()

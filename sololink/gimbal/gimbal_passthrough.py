@@ -88,6 +88,19 @@ class Link(object):
         self.buf = bytearray()
         self.queue = []
         self.mavlink2_seen = False
+        # what came in, for the log when nothing useful did
+        self.bytes_in = 0
+        self.first_bytes = bytearray()
+        self.frames = {}
+
+    def stats(self):
+        return ("%d bytes in; frames (version sysid/compid #msgid): %s; first bytes: %s"
+                % (self.bytes_in, self.frames, " ".join("%02x" % b for b in self.first_bytes)))
+
+    def _count(self, version, sysid, compid, msgid):
+        key = "v%d %d/%d #%d" % (version, sysid, compid, msgid)
+        if key in self.frames or len(self.frames) < 40:
+            self.frames[key] = self.frames.get(key, 0) + 1
 
     def close(self):
         try:
@@ -131,6 +144,8 @@ class Link(object):
                     return
                 msgid = buf[5]
                 info = MSG_INFO.get(msgid)
+                if info is not None:
+                    self._count(1, buf[3], buf[4], msgid)
                 if info is None:
                     # not a message we read: skip one byte (its length can't be trusted unchecked)
                     del buf[:1]
@@ -151,6 +166,8 @@ class Link(object):
                     return
                 msgid = buf[7] | (buf[8] << 8) | (buf[9] << 16)
                 info = MSG_INFO.get(msgid)
+                if info is not None:
+                    self._count(2, buf[5], buf[6], msgid)
                 if info is None:
                     del buf[:1]
                     continue
@@ -178,6 +195,9 @@ class Link(object):
                 return self.queue.pop(0)
             data = self.port.read(512)
             if data:
+                self.bytes_in += len(data)
+                if len(self.first_bytes) < 48:
+                    self.first_bytes += bytearray(data)[:48 - len(self.first_bytes)]
                 self.buf += bytearray(data)
                 self._parse()
                 continue
@@ -235,7 +255,7 @@ def ap_param_set(ap, name, value, timeout=3):
 class Passthrough(object):
     """Autopilot USB <-> gimbal port passthrough, set up and torn down over the telemetry port."""
 
-    def __init__(self, ap, gimbal_serial=4, safety_timeout=15, log=None):
+    def __init__(self, ap, gimbal_serial=4, safety_timeout=60, log=None):
         self.ap = ap
         self.gimbal_serial = gimbal_serial
         self.safety_timeout = safety_timeout
@@ -248,9 +268,11 @@ class Passthrough(object):
         if timeout is None:
             self.log("autopilot has no SERIAL_PASSTIMO (no passthrough support?)")
             return False
-        # with no timeout (0) a passthrough left over from an interrupted run would never end;
-        # a very long one would keep the gimbal cut off for that long after each boot
-        if timeout == 0 or timeout > 60:
+        # Use a 60 s timeout for the session, and put the old value back afterwards. On the bench
+        # (Copter 4.3) a passthrough with SERIAL_PASSTIMO = 15 twice never connected, while the
+        # same steps with 60 worked. 0 (no timeout) is never used: a passthrough left over from
+        # an interrupted run would then never end.
+        if timeout != self.safety_timeout:
             self.saved_timeout = timeout
             if ap_param_set(self.ap, "SERIAL_PASSTIMO", self.safety_timeout) != self.safety_timeout:
                 self.log("could not set SERIAL_PASSTIMO")
@@ -306,8 +328,10 @@ def version_from_param(value):
 def probe(g, timeout=6):
     """Find out what the gimbal is running.
 
-    Returns ("app", "x.y.z"), ("bootloader", handshake message) or (None, None).
+    Returns ("app", "x.y.z"), ("app", None) when the firmware is heard but doesn't answer the
+    version request, ("bootloader", handshake message) or (None, None).
     """
+    heard_app = False
     end = time.time() + timeout
     while time.time() < end:
         # the heartbeat also keeps the passthrough alive
@@ -323,6 +347,10 @@ def probe(g, timeout=6):
                 return "bootloader", msg
             if kind == "PARAM_VALUE" and param_name(msg) == "GMB_SWVER":
                 return "app", version_from_param(msg.param_value)
+            if kind in ("HEARTBEAT", "GIMBAL_REPORT"):
+                heard_app = True
+    if heard_app:
+        return "app", None
     return None, None
 
 
