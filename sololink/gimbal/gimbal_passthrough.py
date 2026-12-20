@@ -362,6 +362,20 @@ def autopilot_armed(ap, timeout=5):
     return bool(hb.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
 
+def gimbal_version_via_autopilot(ap, timeout=20):
+    """GMB_SWVER asked over the telemetry link (the autopilot routes it to the gimbal and the answer
+    back), as "x.y.z", or None. Right after power-up the gimbal may still be starting, so keep
+    asking for up to `timeout` seconds."""
+    end = time.time() + timeout
+    while time.time() < end:
+        ap.mav.param_request_read_send(1, GIMBAL_COMPID, param_id("GMB_SWVER"), -1)
+        msg = ap.recv_match(lambda m: m.get_type() == "PARAM_VALUE" and is_gimbal(m)
+                            and param_name(m) == "GMB_SWVER", 1)
+        if msg is not None:
+            return version_from_param(msg.param_value)
+    return None
+
+
 def reboot_autopilot(ap, log=None):
     """Reboot the autopilot (only when disarmed) and wait until it sends heartbeats again."""
     log = log or Log()

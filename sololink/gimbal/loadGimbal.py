@@ -172,7 +172,20 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced):
         print("Autopilot is armed, not touching the gimbal")
         return True
 
-    passthrough = gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
+    # Ask the gimbal its version over telemetry first: the autopilot routes that request to the
+    # gimbal and its answer back. Only an update (or a gimbal that doesn't answer) needs the
+    # passthrough, and with it the autopilot reboot afterwards.
+    semver = gp.gimbal_version_via_autopilot(ap)
+    if semver is not None:
+        print("Current gimbal software version %s (asked through the autopilot)" % semver)
+        if not needsUpdate(semver, AxonVersion, forced):
+            print("Gimbal firmware is current, not updating.")
+            writeVerFile(AxonVersion, AxonRelease)
+            return True
+    else:
+        print("The gimbal did not answer through the autopilot; checking through the passthrough")
+
+    passthrough =gp.Passthrough(ap, gimbal_serial=gimbal_serial, log=lambda t: print(t))
 
     # On the bench (Copter 4.3) the autopilot stopped talking to the gimbal after a passthrough
     # (and its USB went dead) until it rebooted: the gimbal then held level but ignored pitch.
