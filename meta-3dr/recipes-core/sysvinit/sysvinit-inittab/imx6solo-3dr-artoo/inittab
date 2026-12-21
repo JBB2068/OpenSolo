@@ -47,6 +47,7 @@ APP:4:respawn:app_server.py
 TEMP:345:respawn:log_temp
 WIFI:4:respawn:logRCUp.sh
 STRM:4:respawn:app_streamer
-HDMI:4:respawn:hdmiout
+# One memory pool for all of hdmiout's threads: 4 MB with video running instead of 23 MB
+HDMI:4:respawn:/bin/sh -c 'export MALLOC_ARENA_MAX=1; exec hdmiout'
 TLM:4:respawn:/bin/sh -c 'ulimit -s 512; exec telem_ctrl'
 TLG:4:respawn:tlog
