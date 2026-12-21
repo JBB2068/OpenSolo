@@ -567,12 +567,39 @@ def resetParameters():
 
     m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
     m.set_rtscts(serial_flow)
-    
+    m.wait_heartbeat(timeout=10)
+
+    # Zeroing the parameter format version makes ArduPilot load its defaults on
+    # the next boot: FORMAT_VERSION on Copter 4, SYSID_SW_MREV on Copter 3.x.
+    m.mav.param_set_send(m.target_system, m.target_component, 'FORMAT_VERSION', 0, 0)
     m.mav.param_set_send(m.target_system, m.target_component, 'SYSID_SW_MREV', 0, 0)
     time.sleep(5)
     m.mav.command_long_send(m.target_system, m.target_component,246 , 0, 1, 0, 0, 0, 0, 0, 0)
     m.close()
     logger.info("   Waiting 30 seconds for pixhawk to reboot...")
+    time.sleep(30)
+
+    # The CubeSolo defaults put the Solo's port (SERIAL1) on MAVLink1. Open Solo
+    # 4.1.0 handles MAVLink2 end to end, and QGroundControl 5.1 needs it.
+    m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
+    m.set_rtscts(serial_flow)
+    if m.wait_heartbeat(timeout=30) is None:
+        logger.info("   No heartbeat after the reset; SERIAL1_PROTOCOL left at its default")
+        m.close()
+        return
+    for _ in range(3):
+        m.mav.param_set_send(m.target_system, m.target_component, 'SERIAL1_PROTOCOL', 2,
+                             mavutil.mavlink.MAV_PARAM_TYPE_INT8)
+        p = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=3)
+        if p is not None and p.param_id.rstrip('\0') == 'SERIAL1_PROTOCOL' and int(p.param_value) == 2:
+            break
+    else:
+        logger.info("   SERIAL1_PROTOCOL=2 not confirmed")
+        m.close()
+        return
+    logger.info("   SERIAL1_PROTOCOL=2 (MAVLink2), rebooting pixhawk...")
+    m.mav.command_long_send(m.target_system, m.target_component, 246, 0, 1, 0, 0, 0, 0, 0, 0)
+    m.close()
     time.sleep(30)
     return
 
