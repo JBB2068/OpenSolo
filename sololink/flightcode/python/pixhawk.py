@@ -579,16 +579,16 @@ def resetParameters():
     logger.info("   Waiting 30 seconds for pixhawk to reboot...")
     time.sleep(30)
 
-    # The CubeSolo defaults put the Solo's port (SERIAL1) and SERIAL4 on
-    # MAVLink1. Open Solo 4.1.0 handles MAVLink2 end to end, and
-    # QGroundControl 5.1 needs it.
+    # The CubeSolo defaults put SERIAL1 (the Solo's port), SERIAL2 and SERIAL4
+    # (the gimbal) on MAVLink1. Open Solo 4.1.0 handles MAVLink2 end to end,
+    # and QGroundControl 5.1 needs it. SERIAL0 is USB.
     m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
     m.set_rtscts(serial_flow)
     if m.wait_heartbeat(timeout=30) is None:
         logger.info("   No heartbeat after the reset; serial protocols left at their defaults")
         m.close()
         return
-    for name in ('SERIAL1_PROTOCOL', 'SERIAL4_PROTOCOL'):
+    for name in ('SERIAL0_PROTOCOL', 'SERIAL1_PROTOCOL', 'SERIAL2_PROTOCOL', 'SERIAL4_PROTOCOL'):
         for _ in range(3):
             m.mav.param_set_send(m.target_system, m.target_component, name, 2,
                                  mavutil.mavlink.MAV_PARAM_TYPE_INT8)

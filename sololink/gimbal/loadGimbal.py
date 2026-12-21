@@ -17,7 +17,7 @@ sololink_conf = "/etc/sololink.conf"
 
 # The whole check and update must finish in this many seconds. A gimbal stuck in its bootloader
 # used to keep the old loader waiting forever, so the Solo never finished booting.
-OVERALL_TIMEOUT = 1200  # a flash through the passthrough took 528 s on the bench
+OVERALL_TIMEOUT = 1200  # an update takes about 75 s, but took 10 minutes when most blocks were lost
 
 def setGPIODir(gpio, direction):
     dir_fd = open("/sys/class/gpio/gpio"+str(gpio)+"/direction", "w")
