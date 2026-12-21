@@ -28,6 +28,8 @@ config_baudlist_name = "telemBaudList"
 config_dev_name = "telemDev"
 config_flow_name = "telemFlow"
 firmware_root = "/firmware"
+# The image has a build for each Cube: arducopter.apj (CubeSolo, the stock Cube) and this one
+green_firmware = "arducopter_CubeGreen.apj"
 
 
 # ardupilot/libraries/AP_SerialManager/AP_SerialManager.cpp, supported bauds:
@@ -505,6 +507,58 @@ def find_firmware(dir):
     return (full_path, versions)
 
 
+# return True if the Cube runs a CubeGreen build, False if not, None if USB did not come up
+def cube_is_green():
+    # e.g. usb-ArduPilot_CubeSolo_... or usb-Hex_ProfiCNC_CubeGreen-solo_...; the
+    # CubeGreen builds of Copter 4.0 say CubeBlack, but have the same manufacturer.
+    # Both Cubes have board_id 9, and a CubeGreen with a CubeSolo build on it
+    # can't be told from a CubeSolo.
+    usb.init()
+    usb.enable()
+    dev_name = None
+    for _ in range(50):
+        dev_name = glob_file(dev_pattern_usb)
+        if dev_name is not None:
+            break
+        time.sleep(0.1)
+    delete_usb_serial()
+    if dev_name is None:
+        return None
+    logger.info("cube is %s", os.path.basename(dev_name))
+    return "Hex_ProfiCNC" in dev_name or "CubeGreen" in dev_name
+
+
+# return the "summary" (board name) of a firmware file, or None
+def firmware_board(path):
+    try:
+        with open(path) as f:
+            return json.load(f).get("summary")
+    except Exception:
+        return None
+
+
+# Keep only the image's build for the Cube that is installed, so that
+# find_firmware() finds that one and the other is not loaded at a later boot.
+# Return False if the Cube could not be checked (try again at the next boot).
+def select_firmware():
+    solo_path = "%s/arducopter.apj" % firmware_root
+    green_path = "%s/%s" % (firmware_root, green_firmware)
+    if not os.path.exists(green_path):
+        return True
+    # Without arducopter.apj, this Solo has loaded its Cube firmware before (an
+    # update keeps files deleted that were deleted): leave the Cube as it is. If
+    # it is not the CubeSolo build, someone put it there to be loaded.
+    if firmware_board(solo_path) != "CubeSolo":
+        os.remove(green_path)
+        return True
+    green = cube_is_green()
+    if green is None:
+        logger.info("ERROR no USB from the cube, not loading firmware")
+        return False
+    os.remove(solo_path if green else green_path)
+    return True
+
+
 def mkdir_p(path):
     try:
         os.makedirs(path)
@@ -671,6 +725,9 @@ def checkArduCopter():
     return True
 
 def doFirmware():
+    if not select_firmware():
+        return
+
     firmware_path = None
     (firmware_path, firmware_version) = find_firmware(firmware_root)
 
