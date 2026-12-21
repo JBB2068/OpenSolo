@@ -46,6 +46,8 @@ GCS_COMPID = 190                # MAV_COMP_ID_MISSIONPLANNER, as a ground statio
 SIZE_MAGIC = 0x42AA5542         # DATA_TRANSMISSION_HANDSHAKE.size: "reset into the bootloader"
 EXIT_MAGIC_WIDTH = 0xFFFF       # bootloader reply: "starting the application"
 ENCAPSULATED_DATA_FIELD = 253   # the MAVLink field is always 253 bytes
+SERIAL_CONTROL_DATA_FIELD = 70  # likewise
+SERIAL_CONTROL_SERIAL0 = 100    # SERIAL_CONTROL device number of the autopilot's SERIAL0
 
 # How to send a block: (bytes per piece, seconds between pieces). flash() starts with the first and
 # goes to the next one when a block doesn't get through; (0, 0) sends it in one go.
@@ -386,12 +388,44 @@ def autopilot_armed(ap, timeout=5):
     return bool(hb.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
 
-def gimbal_version_via_autopilot(ap, timeout=20):
+class _Buffer(object):
+    """Collects the frames a pymavlink MAVLink object writes."""
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, buf):
+        self.data += bytearray(buf)
+
+
+def send_gimbal_sysid(ap, gimbal_serial):
+    """Give the gimbal its system id (GMB_SYSID = 1) in a MAVLink1 frame, which the autopilot
+    writes to the gimbal's port as it is (SERIAL_CONTROL).
+
+    A gimbal starts with system id 0 and the autopilot routes nothing to id 0. The autopilot gives
+    it the id, but in MAVLink2 when the port's protocol is 2, and firmware 1.3.6 and older only
+    read MAVLink1. The gimbal does not save the id."""
+    frame = _Buffer()
+    mavlink.MAVLink(frame, GCS_SYSID, GCS_COMPID).param_set_send(
+        1, GIMBAL_COMPID, param_id("GMB_SYSID"), 1, mavlink.MAV_PARAM_TYPE_REAL32)
+    data = list(frame.data)
+    count = len(data)
+    data.extend([0] * (SERIAL_CONTROL_DATA_FIELD - count))
+    # no flags, timeout or baud: only write; don't lock the port or change its speed
+    ap.mav.serial_control_send(SERIAL_CONTROL_SERIAL0 + gimbal_serial, 0, 0, 0, count, data)
+
+
+def gimbal_version_via_autopilot(ap, gimbal_serial=4, timeout=20):
     """GMB_SWVER asked over the telemetry link (the autopilot routes it to the gimbal and the answer
     back), as "x.y.z", or None. Right after power-up the gimbal may still be starting, so keep
-    asking for up to `timeout` seconds."""
+    asking for up to `timeout` seconds. A gimbal that doesn't answer the first requests may have no
+    system id yet, so send it that too."""
     end = time.time() + timeout
+    asked = 0
     while time.time() < end:
+        if asked >= 3:
+            send_gimbal_sysid(ap, gimbal_serial)
+            time.sleep(0.2)     # until the autopilot has heard the gimbal with its new id
+        asked += 1
         ap.mav.param_request_read_send(1, GIMBAL_COMPID, param_id("GMB_SWVER"), -1)
         msg = ap.recv_match(lambda m: m.get_type() == "PARAM_VALUE" and is_gimbal(m)
                             and param_name(m) == "GMB_SWVER", 1)

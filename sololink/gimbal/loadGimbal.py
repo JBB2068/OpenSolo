@@ -206,7 +206,7 @@ def passthroughUpdate(pixhawk_usb, latest, AxonVersion, AxonRelease, forced, sea
     # Ask the gimbal its version over telemetry first: the autopilot routes that request to the
     # gimbal and its answer back. Only an update (or a gimbal that doesn't answer) needs the
     # passthrough, and with it the autopilot reboot afterwards.
-    semver = gp.gimbal_version_via_autopilot(ap)
+    semver = gp.gimbal_version_via_autopilot(ap, gimbal_serial)
     if semver is not None:
         print("Current gimbal software version %s (asked through the autopilot)" % semver)
         if not needsUpdate(semver, AxonVersion, forced):
