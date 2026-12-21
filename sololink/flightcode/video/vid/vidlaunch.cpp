@@ -64,6 +64,9 @@ GstElement *encoder;
 GstElement *payloader;
 GstElement *sink;
 
+/* The last sprop-parameter-sets the payloader gave us, see send_sprop() */
+char last_sprop[256] = "";
+
 /* RTP timestamping */
 uint32_t last_timestamp = 0;
 
@@ -264,6 +267,9 @@ int destroy_pipeline(void)
 
     gst_element_set_state(pipeline, GST_STATE_NULL);
     g_object_unref(pipeline);
+
+    /* The next pipeline may have another resolution, and so another sprop */
+    last_sprop[0] = 0;
     return 0;
 }
 
@@ -306,17 +312,50 @@ int open_oob_socket(void)
     return fd;
 }
 
+/* Get the sprop-parameter-sets from the payloader into last_sprop.
+ * After set_bitrate() or set_framerate() restarts the pipeline, the
+ * payloader has no caps: it only sets them when the SPS or PPS changes.
+ * last_sprop then keeps its value, which is still right.
+ */
+void update_sprop(void)
+{
+    GstPad *pad = gst_element_get_static_pad(payloader, "src");
+    GstCaps *caps;
+    const gchar *sprop;
+
+    if (pad == NULL)
+        return;
+
+    caps = gst_pad_get_negotiated_caps(pad);
+    if (caps != NULL) {
+        sprop = gst_structure_get_string(gst_caps_get_structure(caps, 0), "sprop-parameter-sets");
+        if (sprop == NULL)
+            syslog(LOG_ERR, "Unable to get sprop from gstreamer");
+        else if (strlen(sprop) >= sizeof(last_sprop))
+            syslog(LOG_ERR, "sprop is too long");
+        else
+            strcpy(last_sprop, sprop);
+        gst_caps_unref(caps);
+    }
+
+    gst_object_unref(pad);
+}
+
 /* Send a packet over UDP with the sprop-parameter-sets as
- * its payload.
+ * its payload.  A controller that starts after us needs it
+ * to show video on its HDMI output, so this is sent all the time.
  */
 int send_sprop(int fd)
 {
-    const gchar *gc;
     struct sockaddr_in addr;
-    GstCaps *caps;
-    GstStructure *str;
-    GstPad *pad;
     int len;
+
+    update_sprop();
+
+    /* The pipeline may not have an sprop yet */
+    len = strlen(last_sprop);
+    if (len == 0)
+        return -1;
 
     // Always send to ARTOO's IP on the OOB port.
     memset((char *)&addr, 0, sizeof(addr));
@@ -324,33 +363,12 @@ int send_sprop(int fd)
     inet_aton(ARTOO_IP, &addr.sin_addr);
     addr.sin_port = htons(OOB_PORT);
 
-    /*Attempt to pull of the sprop-parameter-sets from the
-     * payloader.  If they're OK, send them along */
-    if ((pad = gst_element_get_pad(payloader, "src")) != NULL) {
-        if ((caps = GST_PAD_CAPS(pad)) != NULL) {
-            if ((str = gst_caps_get_structure(caps, 0)) != NULL) {
-                gc = gst_structure_get_string(str, "sprop-parameter-sets");
-                if (gc == NULL) {
-                    syslog(LOG_ERR, "Unable to get sprop from gstreamer");
-                    len = 0;
-                } else
-                    len = strlen(gc);
-
-                if (len > 0) {
-                    if (sendto(fd, (const char *)gc, len, 0, (struct sockaddr *)&addr,
-                               sizeof(addr)) < len) {
-                        syslog(LOG_ERR, "Unable to send data on OOB port\n");
-                        return -1;
-                    } else
-                        return len;
-                }
-            }
-        }
+    if (sendto(fd, last_sprop, len, 0, (struct sockaddr *)&addr, sizeof(addr)) < len) {
+        syslog(LOG_ERR, "Unable to send data on OOB port\n");
+        return -1;
     }
 
-    /* If we sent -1 bytes its entirely possible that
-     * the pipeline did not have a prop to get yet */
-    return -1;
+    return len;
 }
 
 /* The main routine. Argumenets are only for gstreamer,
