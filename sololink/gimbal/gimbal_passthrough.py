@@ -24,6 +24,11 @@ converted to MAVLink1 before pymavlink's v1.0 dialect decodes them, so the same 
 Flashing: same image preparation as firmware_loader.py, but the loader only finishes once the
 bootloader has asked for the block after the last one (it has accepted every block), and only
 then sends the exit handshake and waits for the bootloader's 0xFFFF reply.
+
+Speed: the bootloader does not read its serial port while it handles what it has read, and it
+stops reading at any pause of about 1 ms. The autopilot passes a block on with such pauses in it, so
+a block sent in one go was often lost (up to 9 of 10 times), and every repeat costs 0.25 s. Blocks
+are therefore sent in small pieces, with pauses long enough for the bootloader to keep up.
 """
 
 import struct
@@ -41,6 +46,11 @@ GCS_COMPID = 190                # MAV_COMP_ID_MISSIONPLANNER, as a ground statio
 SIZE_MAGIC = 0x42AA5542         # DATA_TRANSMISSION_HANDSHAKE.size: "reset into the bootloader"
 EXIT_MAGIC_WIDTH = 0xFFFF       # bootloader reply: "starting the application"
 ENCAPSULATED_DATA_FIELD = 253   # the MAVLink field is always 253 bytes
+
+# How to send a block: (bytes per piece, seconds between pieces). flash() starts with the first and
+# goes to the next one when a block doesn't get through; (0, 0) sends it in one go.
+BLOCK_PACES = ((32, 0.008), (16, 0.008), (0, 0))
+TRIES_PER_PACE = 3
 
 # crc_extra and MAVLink1 payload length of every message this module reads
 MSG_INFO = {
@@ -74,10 +84,15 @@ class _Writer(object):
     """What pymavlink's MAVLink object writes its frames to."""
     def __init__(self, port):
         self.port = port
+        self.piece = 0          # bytes per piece, 0 = everything in one go
+        self.pause = 0
 
     def write(self, buf):
+        piece = self.piece or len(buf)
         try:
-            self.port.write(buf)
+            for i in range(0, len(buf), piece):
+                self.port.write(buf[i:i + piece])
+                time.sleep(self.pause)
         except serial.SerialTimeoutException:
             # seen on the bench: after a passthrough the autopilot's USB stopped taking data
             raise IOError("%s is not taking data" % self.port.port)
@@ -89,9 +104,17 @@ class Link(object):
     def __init__(self, dev, baud, rtscts=False, src_component=GCS_COMPID):
         # a write timeout, so a port that stops taking data fails instead of hanging forever
         self.port = serial.Serial(dev, baud, timeout=0.05, writeTimeout=2, rtscts=rtscts)
-        self.mav = mavlink.MAVLink(_Writer(self.port), GCS_SYSID, src_component)
+        self.writer = _Writer(self.port)
+        self.mav = mavlink.MAVLink(self.writer, GCS_SYSID, src_component)
         self.mav.robust_parsing = True
         self.reset()
+
+    def send_block(self, seq, data, pace):
+        self.writer.piece, self.writer.pause = pace
+        try:
+            self.mav.encapsulated_data_send(seq, data)
+        finally:
+            self.writer.piece, self.writer.pause = 0, 0
 
     def set_baud(self, baud):
         self.port.baudrate = baud
@@ -492,6 +515,8 @@ def flash(g, image_path, log=None, progress=None, quiet_limit=30):
     # 12 s with no handshakes; a heartbeat each quiet second keeps the passthrough alive (the
     # bootloader ignores heartbeats). We only finish once it asks for block number `total`.
     quiet = 0
+    pace = 0
+    last_seq, tries, repeats = None, 0, 0
     t0 = time.time()
     while True:
         if h is None:
@@ -504,13 +529,22 @@ def flash(g, image_path, log=None, progress=None, quiet_limit=30):
             seq = h.width
             if seq >= total:
                 break
+            if seq == last_seq:
+                repeats += 1
+                tries += 1
+                if tries >= TRIES_PER_PACE:
+                    pace = (pace + 1) % len(BLOCK_PACES)
+                    tries = 0
+            else:
+                last_seq, tries = seq, 0
             data = list(binary[seq * block:(seq + 1) * block])
             data.extend([0] * (ENCAPSULATED_DATA_FIELD - len(data)))
-            g.mav.encapsulated_data_send(seq, data)
+            g.send_block(seq, data, BLOCK_PACES[pace])
             if progress:
                 progress(seq, total)
         h = _handshake(g, 1)
-    log("all %d blocks accepted in %.0f s" % (total, time.time() - t0))
+    log("all %d blocks accepted in %.0f s, %d repeats, last sent as %d bytes every %d ms"
+        % (total, time.time() - t0, repeats, BLOCK_PACES[pace][0], BLOCK_PACES[pace][1] * 1000))
 
     # Ask the bootloader to start the application; it answers width 0xFFFF and resets.
     confirmed = False
