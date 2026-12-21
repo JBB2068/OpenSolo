@@ -22,3 +22,11 @@ DISTUTILS_INSTALL_ARGS = "--root=${D} \
 # The dialects are committed pre-generated: the generator needs python-future,
 # which the build host's python-native does not have.
 export NOGEN = "1"
+
+# do_install edits the .py files after compiling them, which makes every .pyc out of date.
+# The first import on the vehicle would then compile the dialects again: that takes 65 MB,
+# and a controller with little free memory runs out.
+do_install_append() {
+    ${STAGING_BINDIR_NATIVE}/python-native/python -m compileall -q -f \
+        -d ${PYTHON_SITEPACKAGES_DIR}/pymavlink ${D}${PYTHON_SITEPACKAGES_DIR}/pymavlink
+}
