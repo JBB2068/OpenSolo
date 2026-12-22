@@ -5,7 +5,12 @@ DESC="HOSTAP Daemon"
 HOSTAPD_CONF="/etc/hostapd.conf"
 HOSTAPD_BACK="/etc/hostapd.back"
 ARGS="/etc/hostapd.conf -B"
+HOSTAPD_ORIG="/mnt/rootfs.ro/etc/hostapd.orig"
 SOLO_CONF="/etc/sololink.conf"
+# Used by watchCard: a copy of hostapd.conf with a fixed channel, and the
+# process ID of the start that is being watched (removed by a stop)
+FIXED_CONF="/var/run/hostapd-fixed.conf"
+WATCH_FILE="/var/run/hostapd-watch"
 
 test -f $DAEMON || exit 0
 
@@ -34,6 +39,82 @@ getCountryCode() {
     rm -rf /tmp/bootmnt
 }
 
+# Replace hostapd.conf with ${HOSTAPD_CONF}.new, unless that came out unusable
+# (e.g. the disk is full)
+useNewConf() {
+    if grep -q '^ssid=' ${HOSTAPD_CONF}.new && grep -q '^wpa_passphrase=' ${HOSTAPD_CONF}.new; then
+	chmod 644 ${HOSTAPD_CONF}.new
+	mv ${HOSTAPD_CONF}.new ${HOSTAPD_CONF}
+    else
+	rm -f ${HOSTAPD_CONF}.new
+    fi
+}
+
+# Make hostapd.conf fit the Wi-Fi card, so that cards can be swapped.
+#
+# hostapd refuses to start if ht_capab asks for something the card can't do. The
+# original card can do all of it, but others can't, e.g. the Compex WLE200NX
+# (AR9280) has no LDPC and no SHORT-GI-20. For such a card, take ht_capab out and
+# do one channel scan instead of eight. For a card that can do all of it, put
+# back the original settings if they were taken out. If the card does not answer,
+# change nothing.
+#
+# Sets otherCard to 1 if the card can't do everything, or to nothing if it can.
+fitCard() {
+    otherCard=
+    tries=10
+    while true; do
+	# The first line is for the 2.4 GHz band, e.g. "Capabilities: 0x11ef"
+	cap=`iw phy phy0 info 2> /dev/null | \
+	     sed -n 's/^[[:space:]]*Capabilities: \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1`
+	[ -z "$cap" ] || break
+	tries=$((tries - 1))
+	[ $tries -gt 0 ] || return 0
+	sleep 1
+    done
+
+    # LDPC 0x001, SHORT-GI-20 0x020, TX-STBC 0x080, RX-STBC 0x300 (stream count)
+    if [ $((cap & 0x0a1)) -eq $((0x0a1)) ] && [ $((cap & 0x300)) -ne 0 ]; then
+	if ! grep -q '^ht_capab=' ${HOSTAPD_CONF}; then
+	    htCapab=`grep '^ht_capab=' ${HOSTAPD_ORIG} | head -n 1`
+	    numScans=`grep '^acs_num_scans=' ${HOSTAPD_ORIG} | head -n 1`
+	    [ -n "$htCapab" ] && [ -n "$numScans" ] || return 0
+	    sed -e "s/^ieee80211n=.*/&\n${htCapab}/" -e "s/^acs_num_scans=.*/${numScans}/" \
+		${HOSTAPD_CONF} > ${HOSTAPD_CONF}.new
+	    useNewConf
+	fi
+    else
+	otherCard=1
+	if grep -q '^ht_capab=' ${HOSTAPD_CONF}; then
+	    sed -e '/^ht_capab=/d' -e 's/^acs_num_scans=.*/acs_num_scans=1/' \
+		${HOSTAPD_CONF} > ${HOSTAPD_CONF}.new
+	    useNewConf
+	fi
+    fi
+}
+
+# With a card other than the original, the automatic channel choice may never
+# finish. If there is no Wi-Fi network after 45 seconds, start hostapd on channel
+# 6, using a copy of hostapd.conf. Run in the background.
+watchCard() {
+    echo $$ > ${WATCH_FILE}
+    sleep 45
+    # Do nothing if hostapd was stopped or restarted in the meantime
+    [ "`cat ${WATCH_FILE} 2> /dev/null`" = "$$" ] || return 0
+    rm -f ${WATCH_FILE}
+    # The interface has an ssid only once the network is up
+    iw dev wlan0-ap info | grep -q 'ssid ' && return 0
+    logger -t hostapd "no network after 45 seconds, using channel 6" || true
+    # This fails if hostapd has already given up
+    killall $(basename ${DAEMON}) || true
+    sleep 1
+    sed -e 's/^channel=.*/channel=6/' -e '/^acs_num_scans=/d' ${HOSTAPD_CONF} > ${FIXED_CONF}
+    $DAEMON -B ${FIXED_CONF}
+    # pair_server only gets pairing requests from the hostapd it was started with;
+    # init starts it again
+    killall pair_server.py || true
+}
+
 case "$1" in
     start)
 	# If the 3dr config file does not exist, or if it does and ApEnable
@@ -53,16 +134,20 @@ case "$1" in
 	    fi
 	    # set channel to that of wlan0 if it is associated
 	    /usr/bin/hostapdconfig.py --channel wlan0
+	    fitCard || true
 	    md5sum ${HOSTAPD_CONF} > ${HOSTAPD_CONF}.md5
 	    sync
 	    rm ${HOSTAPD_BACK} ${HOSTAPD_BACK}.md5
 	    sync
+	    # start watching first: if hostapd fails, this script ends there
+	    [ -z "$otherCard" ] || watchCard > /dev/null 2>&1 < /dev/null &
 	    start-stop-daemon -S -x $DAEMON -- $ARGS
 	    echo "$NAME."
 	fi
 	;;
     stop)
 	echo -n "Stopping $DESC: "
+	rm -f ${WATCH_FILE}
 	start-stop-daemon -K -x $DAEMON
 	echo "$NAME."
 	;;
