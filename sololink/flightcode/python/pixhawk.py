@@ -28,6 +28,8 @@ config_baudlist_name = "telemBaudList"
 config_dev_name = "telemDev"
 config_flow_name = "telemFlow"
 firmware_root = "/firmware"
+# The image has a build for each Cube: arducopter.apj (CubeSolo, the stock Cube) and this one
+green_firmware = "arducopter_CubeGreen.apj"
 
 
 # ardupilot/libraries/AP_SerialManager/AP_SerialManager.cpp, supported bauds:
@@ -432,7 +434,7 @@ def load(firmware_path):
         os.system("rm -f /firmware/*.apj")
         os.system("rm -f /firmware/*.px4")
         os.system("rm -f /firmware/resetParams")
-        rebootPixhawk
+        rebootPixhawk()
 
     time.sleep(5)
     return loaded
@@ -505,6 +507,58 @@ def find_firmware(dir):
     return (full_path, versions)
 
 
+# return True if the Cube runs a CubeGreen build, False if not, None if USB did not come up
+def cube_is_green():
+    # e.g. usb-ArduPilot_CubeSolo_... or usb-Hex_ProfiCNC_CubeGreen-solo_...; the
+    # CubeGreen builds of Copter 4.0 say CubeBlack, but have the same manufacturer.
+    # Both Cubes have board_id 9, and a CubeGreen with a CubeSolo build on it
+    # can't be told from a CubeSolo.
+    usb.init()
+    usb.enable()
+    dev_name = None
+    for _ in range(50):
+        dev_name = glob_file(dev_pattern_usb)
+        if dev_name is not None:
+            break
+        time.sleep(0.1)
+    delete_usb_serial()
+    if dev_name is None:
+        return None
+    logger.info("cube is %s", os.path.basename(dev_name))
+    return "Hex_ProfiCNC" in dev_name or "CubeGreen" in dev_name
+
+
+# return the "summary" (board name) of a firmware file, or None
+def firmware_board(path):
+    try:
+        with open(path) as f:
+            return json.load(f).get("summary")
+    except Exception:
+        return None
+
+
+# Keep only the image's build for the Cube that is installed, so that
+# find_firmware() finds that one and the other is not loaded at a later boot.
+# Return False if the Cube could not be checked (try again at the next boot).
+def select_firmware():
+    solo_path = "%s/arducopter.apj" % firmware_root
+    green_path = "%s/%s" % (firmware_root, green_firmware)
+    if not os.path.exists(green_path):
+        return True
+    # Without arducopter.apj, this Solo has loaded its Cube firmware before (an
+    # update keeps files deleted that were deleted): leave the Cube as it is. If
+    # it is not the CubeSolo build, someone put it there to be loaded.
+    if firmware_board(solo_path) != "CubeSolo":
+        os.remove(green_path)
+        return True
+    green = cube_is_green()
+    if green is None:
+        logger.info("ERROR no USB from the cube, not loading firmware")
+        return False
+    os.remove(solo_path if green else green_path)
+    return True
+
+
 def mkdir_p(path):
     try:
         os.makedirs(path)
@@ -567,12 +621,48 @@ def resetParameters():
 
     m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
     m.set_rtscts(serial_flow)
-    
+    m.wait_heartbeat(timeout=10)
+
+    # Zeroing the parameter format version makes ArduPilot load its defaults on
+    # the next boot: FORMAT_VERSION on Copter 4, SYSID_SW_MREV on Copter 3.x.
+    m.mav.param_set_send(m.target_system, m.target_component, 'FORMAT_VERSION', 0, 0)
     m.mav.param_set_send(m.target_system, m.target_component, 'SYSID_SW_MREV', 0, 0)
     time.sleep(5)
     m.mav.command_long_send(m.target_system, m.target_component,246 , 0, 1, 0, 0, 0, 0, 0, 0)
     m.close()
     logger.info("   Waiting 30 seconds for pixhawk to reboot...")
+    time.sleep(30)
+
+    # Our firmware files have these built in (Solo.param), but ArduPilot's own
+    # CubeSolo build differs, so set them again:
+    # - MAVLink2 on SERIAL0 (USB), SERIAL1 (the Solo's port) and SERIAL4 (the
+    #   gimbal). Open Solo 4.1.0 handles MAVLink2 end to end, and QGroundControl
+    #   5.1 needs it.
+    # - SERIAL2 (spare port) off, so the autopilot doesn't build a telemetry
+    #   stream for nothing.
+    # - No terrain data: nothing on the Solo uses it, and its cache takes about
+    #   25 KB of the autopilot's memory (measured on a CubeSolo: 19.8 KB free
+    #   with it, 45.4 KB without).
+    m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
+    m.set_rtscts(serial_flow)
+    if m.wait_heartbeat(timeout=30) is None:
+        logger.info("   No heartbeat after the reset; Solo parameters left at their defaults")
+        m.close()
+        return
+    for name, value in (('SERIAL0_PROTOCOL', 2), ('SERIAL1_PROTOCOL', 2), ('SERIAL4_PROTOCOL', 2),
+                        ('SERIAL2_PROTOCOL', -1), ('TERRAIN_ENABLE', 0)):
+        for _ in range(3):
+            m.mav.param_set_send(m.target_system, m.target_component, name, value,
+                                 mavutil.mavlink.MAV_PARAM_TYPE_INT8)
+            p = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=3)
+            if p is not None and p.param_id.rstrip('\0') == name and int(p.param_value) == value:
+                logger.info("   %s=%d", name, value)
+                break
+        else:
+            logger.info("   %s=%d not confirmed", name, value)
+    logger.info("   Rebooting pixhawk...")
+    m.mav.command_long_send(m.target_system, m.target_component, 246, 0, 1, 0, 0, 0, 0, 0, 0)
+    m.close()
     time.sleep(30)
     return
 
@@ -641,7 +731,12 @@ def checkArduCopter():
     
     return True
 
+# Load the firmware in /firmware, if there is one for this autopilot.
+# Returns True if firmware was loaded, so the caller checks the autopilot again.
 def doFirmware():
+    if not select_firmware():
+        return False
+
     firmware_path = None
     (firmware_path, firmware_version) = find_firmware(firmware_root)
 
@@ -650,7 +745,8 @@ def doFirmware():
         for v in firmware_version:
             logger.info("%-20s %s", v, firmware_version[v])
 
-        load(firmware_path)
+        return load(firmware_path)
+    return False
 
 def initialize():
     start_us = clock.gettime_us(clock.CLOCK_MONOTONIC)

@@ -1,5 +1,7 @@
 # GREEN CUBE INSTALLATION #
 
+_Open Solo 4.1.0 and newer include ArduCopter for both Cubes. When a clean install loads ArduCopter, it recognizes a Green Cube by the firmware the Cube is running. A Green Cube that is running the CubeSolo (stock Cube) firmware can't be told from a stock Cube: load the CubeGreen-solo firmware on it once, after installing Open Solo._
+
 1. **Install OpenSolo:** Prior to installing the Green Cube, you must install the latest version of Open Solo. This installation needs to be complete and operational. Follow all the instructions up to and including all calibrations and test flying. Once this is complete, proceed to step two.
 _If you already have the latest version of Open Solo installed and operational, you may proceed to step 2. You do not need to reinstall it._
    - [Open Solo Release Notes](https://github.com/OpenSolo/documentation/releases) for the lastest version information
