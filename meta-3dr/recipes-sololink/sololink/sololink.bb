@@ -243,6 +243,7 @@ do_install () {
 	install -m 0644 gimbal/setup_param.py             ${D}${bindir}/gimbal
 	install -m 0644 gimbal/setup_factory_pub.py       ${D}${bindir}/gimbal
 	install -m 0644 gimbal/setup_validate.py          ${D}${bindir}/gimbal
+	install -m 0644 gimbal/gimbal_passthrough.py      ${D}${bindir}/gimbal
 	install -m 0755 gimbal/setup.py                   ${D}${bindir}/gimbal
 	# put this in gimbal subdir so as not to conflict with existing one
 	ln -sf /usr/bin/gimbal/setup.py                   ${D}${bindir}/gimbal_setup
