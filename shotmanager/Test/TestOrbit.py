@@ -112,14 +112,17 @@ class TestHandleRCs(unittest.TestCase):
     def testSetPositionMsg(self):
         '''Test that we're sending a lat,lon,alt/x,y,z vel to APM'''
 
+        # vehicle is due south of the ROI and climbing (NEU), so it faces north
+        self.shot.vehicle.location.global_relative_frame = LocationGlobalRelative(37.872168,-122.302062, 10)
+        self.shot.pathController.move.return_value = (LocationGlobalRelative(37.873168,-122.302062, 0),Vector3(0,0,1))
         self.shot.handleRCs(self.channels)
         self.shot.vehicle.message_factory.set_position_target_global_int_encode.assert_called_with(
                      0,       # time_boot_ms (not used)
                      0, 1,    # target system, target component
                      mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, # frame
-                     0b0000110111000000, # type_mask - enable pos/vel
+                     camera.POS_VEL_YAW_MASK, # type_mask - enable pos/vel/yaw
                      37.873168*1E7, -122.302062*1E7, 0, # x, y, z positions
-                     0, 0, 0, # x, y, z velocity in m/s
+                     0, 0, -1, # x, y, z velocity in m/s (NED)
                      0, 0, 0, # x, y, z acceleration (not used)
                      0, 0)    # yaw, yaw_rate (not used)
         self.shot.vehicle.send_mavlink.assert_called_with(mock.ANY)
@@ -138,13 +141,15 @@ class TestHandleRCs(unittest.TestCase):
         '''Test that we're sending an roi lat,lon,alt to APM''' 
 
         self.shot.handleRCs(self.channels)
-        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
+        self.shot.vehicle.message_factory.command_int_encode.assert_called_with(
                                                         0, 1,    # target system, target component
+                                                        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, #frame
                                                         mavutil.mavlink.MAV_CMD_DO_SET_ROI, #command
-                                                        0, #confirmation
+                                                        0, #current
+                                                        0, #autocontinue
                                                         0, 0, 0, 0, #params 1-4
-                                                        self.shot.roi.lat,
-                                                        self.shot.roi.lon,
+                                                        int(self.shot.roi.lat * 10000000),
+                                                        int(self.shot.roi.lon * 10000000),
                                                         self.shot.roi.alt
                                                         )
         self.shot.vehicle.send_mavlink.assert_called_with(mock.ANY)
@@ -278,12 +283,13 @@ class TestinitOrbitShot(unittest.TestCase):
     def testSettingGimbalROI(self):
         '''Test that we're setting the roi as the gimbal ROI'''
         self.shot.initOrbitShot()
-        expectedMsg = self.shot.vehicle.message_factory.mount_configure_encode(
+        expectedMsg = self.shot.vehicle.message_factory.command_long_encode(
                     0, 1,    # target system, target component
-                    mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT,  #mount_mode
-                    1,  # stabilize roll
-                    1,  # stabilize pitch
-                    1,  # stabilize yaw
+                    mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                    0, # confirmation
+                    mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT, # param 1 - mount mode
+                    1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                    0, 0, 0 # params 5-7 (unused)
                     )
         self.shot.vehicle.send_mavlink.assert_called_with(expectedMsg)
 

@@ -172,8 +172,9 @@ class TestEnterShot(unittest.TestCase):
         self.mgr.getParam = Mock(return_value=500.0)
         self.mgr.vehicle.mode = VehicleMode("GUIDED")
         self.mgr.currentShot = shots.APP_SHOT_SELFIE
-        self.mgr.enterShot( shots.APP_SHOT_NONE )
-        self.mgr.vehicle.gimbal.release.assert_called_with()
+        with patch('camera.releaseGimbal') as release:
+            self.mgr.enterShot( shots.APP_SHOT_NONE )
+        release.assert_called_with(self.mgr.vehicle)
         self.mgr.rcMgr.enableRemapping.assert_called_with( False )
         self.assertEqual( self.mgr.vehicle.mode.name, "LOITER" )
 

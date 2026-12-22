@@ -105,15 +105,7 @@ class OrbitShot():
         self.vehicle.mode = VehicleMode("GUIDED")
 
         # set gimbal targeting mode
-        msg = self.vehicle.message_factory.mount_configure_encode(
-                    0, 1,    # target system, target component
-                    mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT,  #mount_mode
-                    1,  # stabilize roll
-                    1,  # stabilize pitch
-                    1,  # stabilize yaw
-                    )
-
-        self.vehicle.send_mavlink(msg)
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT)
 
         # enable stick remappings
         self.shotmgr.rcMgr.enableRemapping( True )
@@ -139,6 +131,9 @@ class OrbitShot():
             self.roi.alt = tmp
             self.roi_needsUpdate = True
         
+        # point the vehicle at the ROI
+        yaw = location_helpers.calcAzimuthFromPoints(self.vehicle.location.global_relative_frame, self.roi)
+
         # call path controller
         pos, vel = self.pathController.move(channels, self.pathHandler.cruiseSpeed, self.roi)
 
@@ -154,11 +149,11 @@ class OrbitShot():
              0,       # time_boot_ms (not used)
              0, 1,    # target system, target component
              mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, # frame
-             0b0000110111000000, # type_mask - enable pos/vel
+             camera.POS_VEL_YAW_MASK, # type_mask - enable pos/vel/yaw
              latInt, lonInt, pos.alt, # x, y, z positions
              vel.x, vel.y, vel.z, # x, y, z velocity in m/s
              0, 0, 0, # x, y, z acceleration (not used)
-             0, 0)    # yaw, yaw_rate (not used)
+             math.radians(yaw), 0)    # yaw, yaw_rate (not used)
 
         # send command to vehicle
         self.vehicle.send_mavlink(msg)
@@ -170,13 +165,16 @@ class OrbitShot():
         self.setROIAltitude( channels[5], channels[7] )
         
         # set ROI
-        msg = self.vehicle.message_factory.command_long_encode(
+        # (COMMAND_LONG would round the ROI to about a meter)
+        msg = self.vehicle.message_factory.command_int_encode(
                     0, 1,    # target system, target component
+                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, #frame
                     mavutil.mavlink.MAV_CMD_DO_SET_ROI, #command
-                    0, #confirmation
+                    0, #current
+                    0, #autocontinue
                     0, 0, 0, 0, #params 1-4
-                    self.roi.lat,
-                    self.roi.lon,
+                    int(self.roi.lat * 10000000),
+                    int(self.roi.lon * 10000000),
                     self.roi.alt + self.ROIAltitudeOffset
                     )
 
@@ -291,7 +289,7 @@ class OrbitShot():
     # Note that we no longer update the actual ROI and instead just maintain an offset that is adjusted for pointing (but the vehicle is still controlled relative to the original ROI)
     def setROIAltitude(self, filteredPaddleInput, rawPaddleValue):
         # no gimbal, no reason to change ROI
-        if self.vehicle.mount_status[0] == None:
+        if not camera.hasGimbal(self.vehicle):
             return
 
         # if the paddle is centered, we tick up our count

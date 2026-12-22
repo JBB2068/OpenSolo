@@ -370,13 +370,13 @@ class TestInterpolateCamera(unittest.TestCase):
 
             self.assertFalse( self.v.message_factory.mount_control_encode.called )
             self.v.message_factory.command_long_encode.assert_called_with(
-                                            0, 0,    # target system, target component
-                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                                            0, #confirmation
-                                            yaw, # param 1 - target angle
-                                            cable_cam.YAW_SPEED, # param 2 - yaw speed
-                                            1, # param 3 - direction
-                                            0.0, # relative offset
+                                            0, 1,    # target system, target component
+                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, # command
+                                            0, # confirmation
+                                            location_helpers.wrapTo360(yaw), # param 1 - target angle
+                                            0, # param 2 - yaw speed (autopilot default)
+                                            0, # param 3 - direction, shortest way round
+                                            0, # param 4 - absolute angle
                                             0, 0, 0 # params 5-7 (unused)
                                             )
 
@@ -444,12 +444,13 @@ class TestSetupTargeting(unittest.TestCase):
         """ If we turn on camera interpolation """
         self.controller.camInterpolation = 1
         self.controller.setupTargeting()
-        self.v.message_factory.mount_configure_encode.assert_called_with(
+        self.v.message_factory.command_long_encode.assert_called_with(
                                         0, 1,    # target system, target component
-                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                                        1,  # stabilize roll
-                                        1,  # stabilize pitch
-                                        1,  # stabilize yaw
+                                        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                                        0, # confirmation
+                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING, # param 1 - mount mode
+                                        1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                                        0, 0, 0 # params 5-7 (unused)
                                         )
         self.mockMgr.rcMgr.enableRemapping.assert_called_with( True )
         self.controller.yawPitchOffsetter.enableNudge.assert_called_with()
@@ -460,12 +461,13 @@ class TestSetupTargeting(unittest.TestCase):
         self.v.mount_status = [ -15.6, 27.8, 0.0 ]
         self.v.attitude.yaw = math.radians(27.8)
         self.controller.setupTargeting()
-        self.v.message_factory.mount_configure_encode.assert_called_with(
+        self.v.message_factory.command_long_encode.assert_called_with(
                                         0, 1,    # target system, target component
-                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                                        1,  # stabilize roll
-                                        1,  # stabilize pitch
-                                        1,  # stabilize yaw
+                                        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                                        0, # confirmation
+                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING, # param 1 - mount mode
+                                        1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                                        0, 0, 0 # params 5-7 (unused)
                                         )
         self.mockMgr.rcMgr.enableRemapping.assert_called_with( True )
         self.controller.yawPitchOffsetter.disableNudge.assert_called_with(-15.6, 27.8)
@@ -477,12 +479,13 @@ class TestSetupTargeting(unittest.TestCase):
         self.v.attitude.yaw = 1.3337
         self.controller.setupTargeting()
 
-        self.v.message_factory.mount_configure_encode.assert_called_with(
+        self.v.message_factory.command_long_encode.assert_called_with(
                                         0, 1,    # target system, target component
-                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                                        1,  # stabilize roll
-                                        1,  # stabilize pitch
-                                        1,  # stabilize yaw
+                                        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                                        0, # confirmation
+                                        mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING, # param 1 - mount mode
+                                        1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                                        0, 0, 0 # params 5-7 (unused)
                                         )
         self.mockMgr.rcMgr.enableRemapping.assert_called_with( True )
         self.controller.yawPitchOffsetter.disableNudge.assert_called_with(0.0, math.degrees(1.3337))
@@ -522,15 +525,14 @@ class TestHandleFreePitchYaw(unittest.TestCase):
         pitch = float ( 14.4444 )
         self.controller.yawPitchOffsetter.yawOffset = yaw
         self.controller.yawPitchOffsetter.pitchOffset = pitch
-        self.controller.yawPitchOffsetter.yawDir = 1
         self.controller.handleFreePitchYaw()
         self.v.message_factory.command_long_encode.assert_called_with(
-                                            0, 0,    # target system, target component
-                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                                            0, #confirmation
-                                            yaw, # param 1 - target angle
-                                            cable_cam.YAW_SPEED, # param 2 - yaw speed
-                                            self.controller.yawPitchOffsetter.yawDir, # param 3 - direction
-                                            0.0, # relative offset
+                                            0, 1,    # target system, target component
+                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, # command
+                                            0, # confirmation
+                                            location_helpers.wrapTo360(yaw), # param 1 - target angle
+                                            0, # param 2 - yaw speed (autopilot default)
+                                            0, # param 3 - direction, shortest way round
+                                            0, # param 4 - absolute angle
                                             0, 0, 0 # params 5-7 (unused)
                                             )

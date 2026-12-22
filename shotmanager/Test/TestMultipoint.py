@@ -216,13 +216,13 @@ class TestHandleRCs(unittest.TestCase):
             0,       # time_boot_ms (not used)
             0, 1,    # target system, target component
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,  # frame
-            0b0000110111000000,  # type_mask - enable pos/vel
+            camera.POS_VEL_YAW_MASK,  # type_mask - enable pos/vel/yaw
             int(37.873168 * 10000000),  # latitude (degrees*1.0e7)
             int(-122.302062 * 10000000),  # longitude (degrees*1.0e7)
             0,  # altitude (meters)
             0.0, 0.0, 0.0,  # North, East, Down velocity (m/s)
             0, 0, 0,  # x, y, z acceleration (not used)
-            0, 0)    # yaw, yaw_rate (not used)
+            math.radians(self.shot.interpolateCamera.return_value[1]), 0)    # yaw, yaw_rate (not used)
         self.shot.vehicle.send_mavlink.assert_called_with(mock.ANY)
 
     def testInterpolateCamON(self):
@@ -259,20 +259,12 @@ class TestHandleRCs(unittest.TestCase):
         )
 
     def testWithNoGimbal(self):
-        ''' Test message packaging if we don't have a gimbal'''
+        ''' Without a gimbal only the position target is sent. It carries the yaw '''
 
         self.shot.vehicle.mount_status = [None, ]
+        self.shot.vehicle.send_mavlink.reset_mock()
         self.shot.handleRCs(self.channels)
-        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
-            0, 0,    # target system, target component
-            mavutil.mavlink.MAV_CMD_CONDITION_YAW,  # command
-            0,  # confirmation
-            mock.ANY,  # param 1 - target angle
-            mock.ANY,  # param 2 - yaw speed
-            0,  # param 3 - direction, always shortest route for now...
-            0.0,  # relative offset
-            0, 0, 0  # params 5-7 (unused)
-        )
+        self.assertEqual(self.shot.vehicle.send_mavlink.call_count, 1)
 
 
 class TestInterpolateCamera(unittest.TestCase):
@@ -951,12 +943,13 @@ class TestEnterPlayMode(unittest.TestCase):
             self.loc2, self.pitch2, self.yaw2), Waypoint(self.loc3, self.pitch3, self.yaw3)]
         self.shot.cable.spline.nonDimensionalToArclength.return_value = (0, 0)
         self.shot.enterPlayMode()  # initialize CableCam
-        self.shot.vehicle.message_factory.mount_configure_encode.assert_called_with(
+        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
             0, 1,    # target system, target component
-            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  # mount_mode
-            1,  # stabilize roll
-            1,  # stabilize pitch
-            1,  # stabilize yaw
+            mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+            0, # confirmation
+            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING, # param 1 - mount mode
+            1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+            0, 0, 0 # params 5-7 (unused)
         )
 
     def testEnableRemapping(self):

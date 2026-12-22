@@ -50,9 +50,6 @@ SOCKET_TIMEOUT = 0.01
 DEFAULT_PILOT_VELZ_MAX_VALUE = 133.0
 ZVEL_FACTOR = 0.95
 
-# in degrees per second for FREE CAM
-YAW_SPEED = 120.0
-
 MIN_RAW_ROI_QUEUE_LENGTH = 5
 MIN_FILT_ROI_QUEUE_LENGTH = 4
 
@@ -236,16 +233,23 @@ class FollowShot():
         # Convert from NEU to NED to send to autopilot
         vel.z *= -1
 
+        # the user controls the heading in Free Look, otherwise face the ROI
+        if self.followState == FOLLOW_FREELOOK:
+            self.manualYaw(channels)
+            yaw = self.camYaw
+        else:
+            yaw = location_helpers.calcAzimuthFromPoints(self.vehicle.location.global_relative_frame, self.filteredROI)
+
         # create the SET_POSITION_TARGET_GLOBAL_INT command
         msg = self.vehicle.message_factory.set_position_target_global_int_encode(
              0,       # time_boot_ms (not used)
              0, 1,    # target system, target component
              mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT, # frame
-             0b0000110111000000, # Pos Vel type_mask
+             camera.POS_VEL_YAW_MASK, # Pos Vel Yaw type_mask
              latInt, lonInt, pos.alt, # x, y, z positions
              vel.x, vel.y, vel.z, # x, y, z velocity in m/s
              0, 0, 0, # x, y, z acceleration (not used)
-             0, 0)    # yaw, yaw_rate (not used)
+             math.radians(yaw), 0)    # yaw, yaw_rate (not used)
 
         # send command to vehicle
         self.vehicle.send_mavlink(msg)
@@ -256,7 +260,6 @@ class FollowShot():
         # If followState mandates that the user controls the pointing
         if self.followState == FOLLOW_FREELOOK:
             self.manualPitch(channels[THROTTLE])
-            self.manualYaw(channels)            
             self.handleFreeLookPointing()
 
         # If followState mandates that the copter should point at the ROI
@@ -273,7 +276,7 @@ class FollowShot():
     # moves an offset of the ROI altitude up or down
     def updateROIAltOffset(self, rawPaddleValue):
         # no gimbal, no reason to change ROI
-        if self.vehicle.mount_status[0] == None:
+        if not camera.hasGimbal(self.vehicle):
             return
 
         if abs(rawPaddleValue) > FOLLOW_ALT_PADDLE_DEADZONE:
@@ -566,9 +569,6 @@ class FollowShot():
         self.camPitch = camera.getPitch(self.vehicle)
         self.camYaw = camera.getYaw(self.vehicle)
 
-        # only used for non-gimbaled copters
-        self.camDir = 1
-
     def initLookAtMeController(self):
         '''Enter lookat mode'''
         # zero out any cruise speed
@@ -582,23 +582,9 @@ class FollowShot():
 
     def updateMountStatus(self):
         if self.followState == FOLLOW_FREELOOK:
-            msg = self.vehicle.message_factory.mount_configure_encode(
-                    0, 1,    # target system, target component
-                    mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                    1,  # stabilize roll
-                    1,  # stabilize pitch
-                    1,  # stabilize yaw
-                    )
+            camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
         else:
-            # set gimbal targeting mode
-            msg = self.vehicle.message_factory.mount_configure_encode(
-                        0, 1,    # target system, target component
-                        mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT,  #mount_mode
-                        1,  # stabilize roll
-                        1,  # stabilize pitch
-                        1,  # stabilize yaw
-                        )
-        self.vehicle.send_mavlink(msg)
+            camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT)
 
 
     def manualPitch(self, stick):          
@@ -614,38 +600,12 @@ class FollowShot():
         if channels[YAW] == 0:
             return
         self.camYaw += channels[YAW] * FOLLOW_YAW_SPEED * UPDATE_TIME
-        if channels[YAW] > 0:
-            self.camDir = 1
-        else:
-            self.camDir = -1
         
         self.camYaw = location_helpers.wrapTo360(self.camYaw)
 
     def handleFreeLookPointing(self):
-        # if we do have a gimbal, use mount_control to set pitch and yaw
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,                   # Target system, target component
-                self.camPitch * 100,    # Pitch in centidegrees
-                0.0,                    # Roll not used
-                self.camYaw * 100,      # Yaw in centidegrees
-                0                       # save position
-            )
-            self.vehicle.send_mavlink(msg)
-
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            msg = self.vehicle.message_factory.command_long_encode(
-                0, 1,           # target system, target component
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                0,              # confirmation
-                self.camYaw,    # param 1 - target angle
-                YAW_SPEED,      # param 2 - yaw speed
-                self.camDir,    # param 3 - direction
-                0.0,            # relative offset
-                0, 0, 0         # params 5-7 (unused)
-            )
-            self.vehicle.send_mavlink(msg)
+        # the vehicle takes its yaw from the position target
+        camera.pointGimbal(self.vehicle, self.camPitch, self.camYaw)
 
 
     def handleLookAtPointing(self, tempROI):
