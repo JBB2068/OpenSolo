@@ -320,6 +320,8 @@ void *upstream_task(void *)
                         break;
                     case PKT_ID_INPUT_REPORT:
                         up = inputReport->upHandler(&msg[1], msgLen - 1);
+                        // the RC packets to the Solo carry the wheel position
+                        rc->setWheel(InputReportMessage(0, &msg[1]).gimbalRate);
                         break;
                     case PKT_ID_INVALID_STICK_INPUTS:
                         // polluting log - print one then ignore

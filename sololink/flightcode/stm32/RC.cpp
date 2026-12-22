@@ -12,6 +12,16 @@
 
 #define RC_BUFSIZE 26
 
+/* The STM32 leaves channel 5 at 1000, so we use it to tell the Solo where the
+ * gimbal rate wheel is (shotmanager's mountCamera.py makes that the zoom).
+ * The autopilot picks its flight mode from channel 5: stay below 1230, so that
+ * the wheel can never leave the first mode position. */
+#define WHEEL_CHANNEL_OFFSET (10 + 4 * 2)
+#define WHEEL_CHANNEL_NONE 1000
+#define WHEEL_CHANNEL_MIN 1001
+#define WHEEL_CHANNEL_RANGE 200
+#define WHEEL_POSITION_MAX 1000
+
 /* How often to log a sendto() error */
 #define SENDTO_LOG_DT_US 1000000
 
@@ -32,6 +42,9 @@ RC::RC(string ipaddr, int port, int tos) : PacketHandler("", port, tos, PKT_ID_D
 
     // We are not yet connected
     _connected = false;
+
+    // No wheel position yet
+    _wheelChannel = WHEEL_CHANNEL_NONE;
 }
 
 /***********************************************************************
@@ -83,6 +96,7 @@ int RC::constructMessage(char inBuf[], char outBuf[], int inBufLen)
     memcpy(outBuf, &timestamp_us, sizeof(timestamp_us));
     memcpy(&outBuf[8], &_sequence, sizeof(_sequence));
     memcpy(&outBuf[10], inBuf, inBufLen);
+    memcpy(&outBuf[WHEEL_CHANNEL_OFFSET], &_wheelChannel, sizeof(_wheelChannel));
 
     ++_sequence;
 
@@ -150,6 +164,19 @@ int RC::upHandler(char serBuf[], int len)
     }
 
     return bytesSent;
+}
+
+/***********************************************************************
+Method: setWheel
+
+Description: Sets the wheel position sent with the next RC packets
+***********************************************************************/
+void RC::setWheel(uint16_t position)
+{
+    if (position > WHEEL_POSITION_MAX)
+        position = WHEEL_POSITION_MAX;
+
+    _wheelChannel = WHEEL_CHANNEL_MIN + position * WHEEL_CHANNEL_RANGE / WHEEL_POSITION_MAX;
 }
 
 /***********************************************************************
