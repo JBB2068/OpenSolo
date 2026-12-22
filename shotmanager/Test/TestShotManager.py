@@ -160,6 +160,12 @@ class TestEnterShot(unittest.TestCase):
         self.mgr.enterShot( shots.APP_SHOT_FOLLOW )
         self.assertTrue( isinstance(self.mgr.curController, FollowShot) )
 
+    def testNoParamWrites(self):
+        """ Entering a shot must not write parameters. Waiting for the reply starves pixrc of stick data """
+        self.mgr.setParam = Mock()
+        self.mgr.enterShot( shots.APP_SHOT_ORBIT )
+        self.assertFalse( self.mgr.setParam.called )
+
     def testNoShot(self):
         """ Entering no shot """
         self.mgr.vehicle.message_factory = Mock()
@@ -240,6 +246,17 @@ class TestGetParam(unittest.TestCase):
         self.v.parameters.get = lambda x, wait_ready=False: base.get(x)
 
         self.assertEqual( self.mgr.getParam( "WPNAV_SPEED", 100.0), 33.4 )
+
+    def testGetParamRenamed(self):
+        """ Parameters that newer Copter versions renamed keep their old name and unit here """
+        base = {
+            "WP_SPD" : 5.0
+        }
+
+        self.v.parameters = Mock(base)
+        self.v.parameters.get = lambda x, wait_ready=False: base.get(x)
+
+        self.assertEqual( self.mgr.getParam( "WPNAV_SPEED", 100.0), 500.0 )
 
     def testGetParamInvalid(self):
         """ If a parameter is invalid, use the default value """
