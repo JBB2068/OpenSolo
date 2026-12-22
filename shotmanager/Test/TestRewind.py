@@ -15,6 +15,7 @@ sys.path.append(os.path.realpath('..'))
 import location_helpers
 import rewind
 from rewind import RewindShot
+from returnHome import returnHomeShot
 import rewindManager
 from rewindManager import RewindManager
 
@@ -38,6 +39,15 @@ class TestRewind(unittest.TestCase):
         #test = RewindManager(self.mock_vehicle)
         
         #self.mock_vehicle.location.global_relative_frame = LocationGlobalRelative(37.0, -122.0, 15.0)
+
+    def testHandsOverToRTL(self):
+        ''' Rewind and Return Home only switch to RTL, then wait for the mode change '''
+        for shot in (RewindShot, returnHomeShot):
+            mgr = Mock()
+            controller = shot(self.mock_vehicle, mgr)
+            self.assertEqual( self.mock_vehicle.mode.name, "RTL" )
+            mgr.rcMgr.enableRemapping.assert_called_with( False )
+            controller.handleRCs([0.0] * 8)
 
     def testInit(self):
         ''' verify init '''

@@ -77,7 +77,7 @@ class RewindShot():
 
         # Exit the shot and use RTL Mode
         self.vehicle.mode = VehicleMode("RTL")
-        self.shotmgr.rcMgr.enableRemapping( false )
+        self.shotmgr.rcMgr.enableRemapping( False )
         return
 
         ############################################################
@@ -129,6 +129,9 @@ class RewindShot():
         
 
     def handleRCs(self, channels):
+        # This shot only hands over to RTL (see __init__). Wait for the mode change to end it.
+        return
+
         if self.cable is None:
             if self.exitToRTL:
                 self.exitRewind()

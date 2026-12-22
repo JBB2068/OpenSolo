@@ -198,19 +198,19 @@ class TransectShot():
         
         
     def handleButton(self, button, event):
-        if self.state == SETUP and button == btn_msg.ButtonA and event == btn_msg.Press:
+        if self.state == SETUP and button == btn_msg.ButtonA and event == btn_msg.ClickRelease:
             self.state = TILT
             self.setupWaypoints()
             self.setButtonMappings()
 
-        if self.state == SETUP and button == btn_msg.ButtonB and event == btn_msg.Press:
+        if self.state == SETUP and button == btn_msg.ButtonB and event == btn_msg.ClickRelease:
             self.transectLength += 25
             if self.transectLength > MAX_TRANSECT_LENGTH:
                 self.transectLength = MIN_TRANSECT_LENGTH
             # redo path
             self.setButtonMappings()
 
-        if button == btn_msg.ButtonLoiter and event == btn_msg.Press:
+        if button == btn_msg.ButtonLoiter and event == btn_msg.ClickRelease:
             if self.pathHandler:
                 self.pathHandler.togglePause()
                 self.updateAppOptions()
