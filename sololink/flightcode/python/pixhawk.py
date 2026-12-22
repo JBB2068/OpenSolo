@@ -633,26 +633,33 @@ def resetParameters():
     logger.info("   Waiting 30 seconds for pixhawk to reboot...")
     time.sleep(30)
 
-    # Our arducopter.apj has MAVLink2 on these ports built in (Solo.param), but
-    # ArduPilot's own CubeSolo build puts SERIAL1 (the Solo's port), SERIAL2 and
-    # SERIAL4 (the gimbal) on MAVLink1. Open Solo 4.1.0 handles MAVLink2 end to
-    # end, and QGroundControl 5.1 needs it. SERIAL0 is USB.
+    # Our firmware files have these built in (Solo.param), but ArduPilot's own
+    # CubeSolo build differs, so set them again:
+    # - MAVLink2 on SERIAL0 (USB), SERIAL1 (the Solo's port) and SERIAL4 (the
+    #   gimbal). Open Solo 4.1.0 handles MAVLink2 end to end, and QGroundControl
+    #   5.1 needs it.
+    # - SERIAL2 (spare port) off, so the autopilot doesn't build a telemetry
+    #   stream for nothing.
+    # - No terrain data: nothing on the Solo uses it, and its cache takes about
+    #   25 KB of the autopilot's memory (measured on a CubeSolo: 19.8 KB free
+    #   with it, 45.4 KB without).
     m = mavutil.mavlink_connection(serial_dev, baud=serial_baud)
     m.set_rtscts(serial_flow)
     if m.wait_heartbeat(timeout=30) is None:
-        logger.info("   No heartbeat after the reset; serial protocols left at their defaults")
+        logger.info("   No heartbeat after the reset; Solo parameters left at their defaults")
         m.close()
         return
-    for name in ('SERIAL0_PROTOCOL', 'SERIAL1_PROTOCOL', 'SERIAL2_PROTOCOL', 'SERIAL4_PROTOCOL'):
+    for name, value in (('SERIAL0_PROTOCOL', 2), ('SERIAL1_PROTOCOL', 2), ('SERIAL4_PROTOCOL', 2),
+                        ('SERIAL2_PROTOCOL', -1), ('TERRAIN_ENABLE', 0)):
         for _ in range(3):
-            m.mav.param_set_send(m.target_system, m.target_component, name, 2,
+            m.mav.param_set_send(m.target_system, m.target_component, name, value,
                                  mavutil.mavlink.MAV_PARAM_TYPE_INT8)
             p = m.recv_match(type='PARAM_VALUE', blocking=True, timeout=3)
-            if p is not None and p.param_id.rstrip('\0') == name and int(p.param_value) == 2:
-                logger.info("   %s=2 (MAVLink2)", name)
+            if p is not None and p.param_id.rstrip('\0') == name and int(p.param_value) == value:
+                logger.info("   %s=%d", name, value)
                 break
         else:
-            logger.info("   %s=2 not confirmed", name)
+            logger.info("   %s=%d not confirmed", name, value)
     logger.info("   Rebooting pixhawk...")
     m.mav.command_long_send(m.target_system, m.target_component, 246, 0, 1, 0, 0, 0, 0, 0, 0)
     m.close()
