@@ -2,7 +2,6 @@
 BasedOnStyle: LLVM
 AccessModifierOffset: -4
 AllowShortFunctionsOnASingleLine: false
-BreakBeforeBinaryOperators: true
 AlwaysBreakTemplateDeclarations: true
 ColumnLimit: 100
 Standard: Cpp11
