@@ -414,6 +414,24 @@ class TestHandleRecordCommand(unittest.TestCase):
         self.mgr.handleRecordCommand( CAPTURE_MODE_VIDEO, RECORD_COMMAND_TOGGLE )
         self.assertFalse(self.mgr.sendGoProCommand.called)
 
+    def testStartVideo(self):
+        """ Smart Shots record on the GoPro if there is one """
+        self.mgr.startVideo()
+        self.mgr.sendGoProCommand.assert_called_with(mavutil.mavlink.GOPRO_COMMAND_SHUTTER, (1, 0, 0, 0))
+        self.assertFalse(self.mgr.shotMgr.mountCamera.recordVideo.called)
+
+    def testStartVideoWithoutGoPro(self):
+        self.mgr.status = mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_DISCONNECTED
+        self.mgr.startVideo()
+        self.mgr.shotMgr.mountCamera.recordVideo.assert_called_with(True)
+
+    def testStopWithoutGoProTakesNoPhoto(self):
+        self.mgr.status = mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_DISCONNECTED
+        self.mgr.shotMgr.vehicle.send_mavlink.reset_mock()
+        self.mgr.handleRecordCommand( CAPTURE_MODE_VIDEO, RECORD_COMMAND_STOP )
+        self.mgr.shotMgr.mountCamera.recordVideo.assert_called_with(False)
+        self.assertFalse(self.mgr.shotMgr.vehicle.send_mavlink.called)
+
 class TestQueueMsg(unittest.TestCase):
     def setUp(self):
         shotmgr = Mock()

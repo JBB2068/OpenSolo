@@ -324,7 +324,9 @@ class buttonManager():
         On HoldRelease (2 second hold), The Artoo STM32 will set RC CH7
         to low (1000). On LongHold, the Artoo STM32 will set RC CH7 to
         high (2000). You can set the CH7 on/off options in a GCS like Mission
-        Planner, Tower, QGC, etc.
+        Planner, Tower, QGC, etc. With the CH7 option set to record video,
+        mountCamera makes sure that the hold also works after a smart shot
+        has started the recording.
 
         No other functions should be assigned to the pause button here
         or in extFunctions.
@@ -333,6 +335,8 @@ class buttonManager():
             if event == btn_msg.ClickRelease:
                 if self.shotMgr.currentShot != shots.APP_SHOT_NONE:
                     self.shotMgr.curController.handleButton(button, event)
+            elif event == btn_msg.HoldRelease or event == btn_msg.LongHold:
+                self.shotMgr.mountCamera.handlePauseHold(event)
             return
 
         '''

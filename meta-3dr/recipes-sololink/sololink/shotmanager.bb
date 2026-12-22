@@ -49,6 +49,7 @@ do_install () {
     install -m 0755 ${S}/location_helpers.py ${D}${bindir}
     install -m 0755 ${S}/main.py ${D}${bindir}
     install -m 0755 ${S}/modes.py ${D}${bindir}
+    install -m 0755 ${S}/mountCamera.py ${D}${bindir}
     install -m 0755 ${S}/multipoint.py ${D}${bindir}
     install -m 0755 ${S}/orbit.py ${D}${bindir}
     install -m 0755 ${S}/orbitController.py ${D}${bindir} 

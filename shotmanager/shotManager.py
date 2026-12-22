@@ -23,6 +23,7 @@ import camera
 import rcManager
 from GoProConstants import *
 import GoProManager
+import mountCamera
 import rewindManager
 import GeoFenceManager
 import extFunctions
@@ -98,6 +99,9 @@ class ShotManager():
 
         ### initialize gopro manager ###
         self.goproManager = GoProManager.GoProManager(self)
+
+        ### initialize the camera of a third party gimbal ###
+        self.mountCamera = mountCamera.MountCamera(self.vehicle)
 
         ### Initialize GeoFence manager ###
         self.geoFenceManager = GeoFenceManager.GeoFenceManager(self)
@@ -292,6 +296,9 @@ class ShotManager():
             else:
                 self.curController = ShotFactory.get_shot_obj(shot, self.vehicle, self)
 
+                if shot in shots.VIDEO_SHOTS:
+                    self.goproManager.startVideo()
+
             # update currentShot
             self.currentShot = shot
 
@@ -412,6 +419,11 @@ class ShotManager():
 
     def camera_feedback_callback(self, vehicle, name, msg):
         try:
+            # Any other camera has already taken this photo. Asking for one more would
+            # bring us straight back here.
+            if not self.goproManager.isConnected():
+                return
+
             if self.currentShot in shots.SITE_SCAN_SHOTS or self.vehicle.mode.name == 'AUTO':
                 # issue GoPro record command
                 self.goproManager.handleRecordCommand(CAPTURE_MODE_PHOTO, RECORD_COMMAND_START)
@@ -481,6 +493,8 @@ class ShotManager():
         if (self.currentShot == shots.APP_SHOT_REWIND or self.currentShot == shots.APP_SHOT_RTL or self.vehicle.mode.name == 'RTL') is False:
             self.rewindManager.updateLocation()
 
+
+        self.mountCamera.update(self.rcMgr.getChannels())
 
         # Always call remap
         channels = self.rcMgr.remap()            
