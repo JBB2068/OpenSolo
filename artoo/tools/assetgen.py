@@ -4,9 +4,16 @@
 # can be understood by firmware
 #
 
-import sys, datetime, os, ConfigParser
+from __future__ import print_function
+
+import sys, datetime, os
 import itertools
-from cStringIO import StringIO
+try:
+    import ConfigParser
+    from cStringIO import StringIO
+except ImportError:  # Python 3
+    import configparser as ConfigParser
+    from io import StringIO
 from PIL import Image, ImageFont, ImageDraw
 
 DISPLAY_WIDTH  = 320
@@ -122,7 +129,7 @@ def rle(imgdata, asset_name, palette):
 
     if opt_show_stats:
         palette_diff = len(palette.lut) - palette_start_size
-        print "%s - %d colors (%d total, %d new), %d bytes" % (asset_name, len(color_set), len(palette.lut), palette_diff, len(rle_bytes))
+        print("%s - %d colors (%d total, %d new), %d bytes" % (asset_name, len(color_set), len(palette.lut), palette_diff, len(rle_bytes)))
 
     return rle_bytes
 
@@ -175,14 +182,15 @@ def convertFont(cfg_path, fontname, font_opts_str, palettes, cpp, hdr):
         palette = Palette(color_key)
         palettes.append(palette)
 
-    glyphs = map(chr, range(ord(start_ch), ord(end_ch)+1))
+    glyphs = [chr(c) for c in range(ord(start_ch), ord(end_ch)+1)]
 
     # buffer the array of font glyphs so we don't need to traverse twice
     font_glyphs_str = StringIO()
     font_glyphs_str.write("static const Gfx::GlyphAsset %s_glyphs[] = {" % fontname)
 
     for g in glyphs:
-        w, h = font.getsize(g)
+        # Pillow 10 removed getsize(); getbbox()[2:] is the same (offset + size)
+        w, h = font.getbbox(g)[2:] if hasattr(font, 'getbbox') else font.getsize(g)
         im = Image.new("RGBA", (w, h))
         draw = ImageDraw.Draw(im)
         draw.rectangle([(0,0), im.size], fill=bg)
@@ -254,15 +262,13 @@ def writeWarning(f):
 
 
 def checkPilVersion():
-    import pkg_resources
-    try:
-        v = pkg_resources.get_distribution("pillow").version
-        maj, min, patch = [int(c) for c in v.split(".")]
-        if maj < 2 or (maj == 2 and min < 6):
-            print "err: pillow installation is older than 2.6.x, try `pip install --upgrade pillow` to get the latest"
-            sys.exit(1)
-    except pkg_resources.DistributionNotFound:
-        print "pillow is not installed - check ReadMe.md for installation info"
+    # PIL itself is imported at the top; read the version without pkg_resources,
+    # which newer setuptools no longer ship
+    import PIL
+    v = getattr(PIL, "__version__", None) or getattr(PIL, "PILLOW_VERSION", "0.0")
+    maj, min = [int(c) for c in v.split(".")[:2]]
+    if maj < 2 or (maj == 2 and min < 6):
+        print("err: pillow installation is older than 2.6.x, try `pip install --upgrade pillow` to get the latest")
         sys.exit(1)
 
 #
@@ -314,7 +320,7 @@ with open(os.path.join(outdir, "resources-gen.h"), "w") as hdrout:
 
         for p in palettes:
             if opt_show_stats:
-                print "palette: %s - %d colors" % (p.name, len(p.lut))
+                print("palette: %s - %d colors" % (p.name, len(p.lut)))
             p.write_to(cppout, hdrout)
 
     hdrout.write("\n#endif // _RESOURCES_GEN_H\n")
