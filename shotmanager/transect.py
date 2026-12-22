@@ -249,32 +249,13 @@ class TransectShot():
 
     def setupTargeting(self):
         '''set gimbal targeting mode'''
-        msg = self.vehicle.message_factory.mount_configure_encode(
-            0, 1,    # target system, target component
-            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  # mount_mode
-            1,  # stabilize roll
-            1,  # stabilize pitch
-            1,  # stabilize yaw
-        )
-
-        logger.log("setting gimbal to mavlink mode")
-        self.vehicle.send_mavlink(msg)
+        logger.log("[Transect] setting gimbal to mavlink mode")
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
 
 
     def handlePitchYaw(self):
         '''Handle free look'''
-        # if we do have a gimbal, use mount_control to set pitch and yaw
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,    # target system, target component
-                # pitch is in centidegrees
-                self.camPitch * 100,
-                0.0,  # roll
-                # yaw is in centidegrees
-                self.camYaw * 100,
-                0  # save position
-            )
-        self.vehicle.send_mavlink(msg)
+        camera.pointCamera(self.vehicle, self.camPitch, self.camYaw)
 
 
     def enterPhotoMode(self):

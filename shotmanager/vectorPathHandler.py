@@ -2,6 +2,7 @@
 #  Code common across shots to handle movement on paths
 #
 from pymavlink import mavutil
+import camera
 import location_helpers
 import shotLogger
 from pathHandler import PathHandler
@@ -62,7 +63,8 @@ class VectorPathHandler(PathHandler):
         self.distError = 0.0
 
     # given RC input, calculate a speed to move along vector
-    def move(self, channels):
+    # yaw is the heading for the vehicle to hold (degrees)
+    def move(self, channels, yaw):
 
         # allows travel along the vector
         # use the max of them
@@ -112,13 +114,13 @@ class VectorPathHandler(PathHandler):
         self.distance += self.distError * ERROR_P
 
         # generate Guided mode commands to move the copter
-        self.travel()
+        self.travel(yaw)
 
         # report speed output
         return abs(self.currentSpeed)
 
 
-    def travel(self):
+    def travel(self, yaw):
         ''' generate a new location from our distance offset and initial position '''
                 
         # the location of the vehicle in meters from the origin
@@ -147,20 +149,20 @@ class VectorPathHandler(PathHandler):
         # We can now compare the actual vs vector distance
         self.distError = self.actualDistance - self.distance
                 
-        # formulate mavlink message for pos-vel controller
+        # formulate mavlink message for pos-vel-yaw controller
         posVelMsg = self.vehicle.message_factory.set_position_target_global_int_encode(
             0,       # time_boot_ms (not used)
             0, 1,    # target system, target component
             mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,  # frame
-            0b0000110111000000,  # type_mask - enable pos/vel
+            camera.POS_VEL_YAW_MASK,  # type_mask - enable pos/vel/yaw
             int(loc.lat * 10000000),  # latitude (degrees*1.0e7)
             int(loc.lon * 10000000),  # longitude (degrees*1.0e7)
             loc.alt,  # altitude (meters)
             velVector.x, velVector.y, velVector.z,  # North, East, Down velocity (m/s)
             0, 0, 0,  # x, y, z acceleration (not used)
-            0, 0)    # yaw, yaw_rate (not used)
+            math.radians(yaw), 0)    # yaw, yaw_rate (not used)
 
-        # send pos-vel command to vehicle
+        # send pos-vel-yaw command to vehicle
         self.vehicle.send_mavlink(posVelMsg)
 
 

@@ -25,9 +25,6 @@ import yawPitchOffsetter
 sys.path.append(os.path.realpath('../../flightcode/stm32'))
 from sololink import btn_msg
 
-# in degrees per second
-YAW_SPEED = 120.0
-
 # cm / second
 DEFAULT_WPNAV_ACCEL_VALUE = 100.0
 
@@ -264,29 +261,7 @@ class CableCamShot():
         elif newPitch <= -90:
             newPitch = -90
 
-        # if we do have a gimbal, mount_control it
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                                            0, 1,    # target system, target component
-                                            newPitch * 100, # pitch is in centidegrees
-                                            0.0, # roll
-                                            newYaw * 100, # yaw is in centidegrees
-                                            0 # save position
-                                            )
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            msg = self.vehicle.message_factory.command_long_encode(
-                                            0, 0,    # target system, target component
-                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                                            0, #confirmation
-                                            newYaw, # param 1 - target angle
-                                            YAW_SPEED, # param 2 - yaw speed
-                                            self.yawDirection, # param 3 - direction
-                                            0.0, # relative offset
-                                            0, 0, 0 # params 5-7 (unused)
-                                            )
-
-        self.vehicle.send_mavlink(msg)
+        camera.pointCamera(self.vehicle, newPitch, newYaw)
 
     # if we can handle the button we do
     def handleButton(self, button, event):
@@ -353,14 +328,7 @@ class CableCamShot():
         self.shotmgr.appMgr.sendPacket(packet)
 
     def setupTargeting(self):
-        # set gimbal targeting mode
-        msg = self.vehicle.message_factory.mount_configure_encode(
-                    0, 1,    # target system, target component
-                    mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                    1,  # stabilize roll
-                    1,  # stabilize pitch
-                    1,  # stabilize yaw
-                    )
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
 
         self.shotmgr.rcMgr.enableRemapping( True )
         logger.log("[cable cam]: setting gimbal to mavlink mode")
@@ -372,8 +340,6 @@ class CableCamShot():
             logger.log("[cable cam]: turning off camera interpolation")
             self.yawPitchOffsetter.disableNudge( camera.getPitch(self.vehicle), camera.getYaw(self.vehicle))
 
-        self.vehicle.send_mavlink(msg)
-
     """
         In the case that we don't have view lock on, we enable 'free' movement of
         pitch/yaw.  Previously, we allowed flight code to control yaw, but since
@@ -382,29 +348,7 @@ class CableCamShot():
         this function just needs to set them.
     """
     def handleFreePitchYaw(self):
-        # if we do have a gimbal, use mount_control to set pitch and yaw
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                                            0, 1,    # target system, target component
-                                            self.yawPitchOffsetter.pitchOffset * 100, # pitch is in centidegrees
-                                            0.0, # roll
-                                            self.yawPitchOffsetter.yawOffset * 100, # yaw is in centidegrees
-                                            0 # save position
-                                            )
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            msg = self.vehicle.message_factory.command_long_encode(
-                                            0, 0,    # target system, target component
-                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                                            0, #confirmation
-                                            self.yawPitchOffsetter.yawOffset, # param 1 - target angle
-                                            YAW_SPEED, # param 2 - yaw speed
-                                            self.yawPitchOffsetter.yawDir, # param 3 - direction
-                                            0.0, # relative offset
-                                            0, 0, 0 # params 5-7 (unused)
-                                            )
-
-        self.vehicle.send_mavlink(msg)
+        camera.pointCamera(self.vehicle, self.yawPitchOffsetter.pitchOffset, self.yawPitchOffsetter.yawOffset)
 
     def handlePacket(self, packetType, packetLength, packetValue):
         try:

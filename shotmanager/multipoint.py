@@ -45,9 +45,6 @@ ACCEL_LIMIT = 2.0 #m/s^2
 NORM_ACCEL_LIMIT = 1.75 #m/s^2
 TANGENT_ACCEL_LIMIT = math.sqrt(ACCEL_LIMIT**2-NORM_ACCEL_LIMIT**2) #m/s^2
 
-# Yaw rate (deg/s)
-YAW_SPEED = 100.0
-
 # Minimum cruise speed that can be set by the app
 MIN_CRUISE_SPEED = 0.1 #m/s
 
@@ -57,9 +54,6 @@ SPEED_CHANGE_NOTIFICATION_THRESHOLD = 0.5 #m/s
 
 # speed at which vehicle attaches to cable
 ATTACH_SPEED = 2 #m/s
-
-# yaw speed at which vehicle transitions to cable
-ATTACH_YAW_SPEED = 80 #deg/s
 
 # cm / s from APM
 DEFAULT_WPNAV_SPEED_VALUE = 1100.0 # cm/s
@@ -259,22 +253,6 @@ class MultipointShot():
         # assign velocity from controller
         self.commandVel = self.cable.velocity
 
-        # formulate mavlink message for pos-vel controller
-        posVelMsg = self.vehicle.message_factory.set_position_target_global_int_encode(
-            0,       # time_boot_ms (not used)
-            0, 1,    # target system, target component
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,  # frame
-            0b0000110111000000,  # type_mask - enable pos/vel
-            int(self.commandPos.lat * 10000000),  # latitude (degrees*1.0e7)
-            int(self.commandPos.lon * 10000000),  # longitude (degrees*1.0e7)
-            self.commandPos.alt,  # altitude (meters)
-            self.commandVel.x, self.commandVel.y, self.commandVel.z,  # North, East, Down velocity (m/s)
-            0, 0, 0,  # x, y, z acceleration (not used)
-            0, 0)    # yaw, yaw_rate (not used)
-
-        # send pos-vel command to vehicle
-        self.vehicle.send_mavlink(posVelMsg)
-
         if self.camInterpolation == 0:
             # calculate interpolated pitch & yaw
             newPitch, newYaw = self.interpolateCamera()
@@ -289,31 +267,24 @@ class MultipointShot():
         newPitch += self.yawPitchOffsetter.pitchOffset
         newYaw += self.yawPitchOffsetter.yawOffset
 
-        # Formulate mavlink message for mount controller. Use mount_control if using a gimbal. Use just condition_yaw if no gimbal.        
-        if self.vehicle.mount_status[0] is not None:
-            pointingMsg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,           # target system, target component
-                newPitch * 100, # pitch in centidegrees
-                0.0,            # roll not used
-                newYaw * 100,   # yaw in centidegrees
-                0               # save position
-            )
-            self.vehicle.send_mavlink(pointingMsg)
+        # formulate mavlink message for pos-vel-yaw controller
+        posVelMsg = self.vehicle.message_factory.set_position_target_global_int_encode(
+            0,       # time_boot_ms (not used)
+            0, 1,    # target system, target component
+            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,  # frame
+            camera.POS_VEL_YAW_MASK,  # type_mask - enable pos/vel/yaw
+            int(self.commandPos.lat * 10000000),  # latitude (degrees*1.0e7)
+            int(self.commandPos.lon * 10000000),  # longitude (degrees*1.0e7)
+            self.commandPos.alt,  # altitude (meters)
+            self.commandVel.x, self.commandVel.y, self.commandVel.z,  # North, East, Down velocity (m/s)
+            0, 0, 0,  # x, y, z acceleration (not used)
+            math.radians(newYaw), 0)    # yaw, yaw_rate (not used)
 
-        # if no gimbal, assume fixed mount and use condition_yaw only
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            pointingMsg = self.vehicle.message_factory.command_long_encode(
-                0, 1,           # target system, target component
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW,  # command
-                0,              # confirmation
-                newYaw,         # param 1 - target angle (degrees)
-                YAW_SPEED,      # param 2 - yaw speed (deg/s)
-                0,              # param 3 - direction, always shortest route for now...
-                0.0,            # relative offset
-                0, 0, 0         # params 5-7 (unused)
-            )
-            self.vehicle.send_mavlink(pointingMsg)
+        # send pos-vel-yaw command to vehicle
+        self.vehicle.send_mavlink(posVelMsg)
+
+        # the vehicle takes its yaw from the position target
+        camera.pointGimbal(self.vehicle, newPitch, newYaw)
 
 
     def interpolateCamera(self):
@@ -656,16 +627,7 @@ class MultipointShot():
         self.vehicle.mode = VehicleMode("GUIDED")
 
         # set gimbal to MAVLink targeting mode
-        msg = self.vehicle.message_factory.mount_configure_encode(
-            0, 1,    # target system, target component
-            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  # mount_mode
-            1,  # stabilize roll
-            1,  # stabilize pitch
-            1,  # stabilize yaw
-        )
-
-        # send gimbal targeting message to vehicle
-        self.vehicle.send_mavlink(msg)
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
 
         # remap the sticks
         self.shotmgr.rcMgr.enableRemapping( True )
@@ -827,30 +789,7 @@ class MultipointShot():
         startYaw = self.waypoints[self.attachIndex].yaw
         startPitch = self.waypoints[self.attachIndex].pitch
 
-        if self.vehicle.mount_status[0] is not None:
-            pointingMsg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,             # target system, target component
-                startPitch * 100, # pitch in centidegrees
-                0.0,              # roll not used
-                startYaw * 100,   # yaw in centidegrees
-                0                 # save position
-            )
-            self.vehicle.send_mavlink(pointingMsg)
-
-        # if not, assume fixed mount
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            pointingMsg = self.vehicle.message_factory.command_long_encode(
-                0, 1,               # target system, target component
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW,  # command
-                0,                  # confirmation
-                startYaw,           # param 1 - target angle (degrees)
-                ATTACH_YAW_SPEED,   # param 2 - yaw speed (deg/s)
-                0,                  # param 3 - direction, always shortest route for now...
-                0.0,                # relative offset
-                0, 0, 0             # params 5-7 (unused)
-            )
-            self.vehicle.send_mavlink(pointingMsg)
+        camera.pointCamera(self.vehicle, startPitch, startYaw)
 
     def listenForAttach(self):
         '''Checks if vehicle attaches to cable'''

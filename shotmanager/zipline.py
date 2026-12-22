@@ -83,7 +83,6 @@ class ZiplineShot():
         # Camera control
         self.camYaw = camera.getYaw(self.vehicle)
         self.camPitch = camera.getPitch(self.vehicle)
-        self.camDir = 1
 
         # initialize roi object to none
         # roi used to store spot lock location object
@@ -101,15 +100,17 @@ class ZiplineShot():
         # handle camera per camera mode
         if self.camPointing == SPOT_LOCK:
             self.handleSpotLock(channels)
+            yaw = location_helpers.calcAzimuthFromPoints(self.vehicle.location.global_relative_frame, self.roi)
         else:
             # Freelook
             self.manualPitch(channels)
             self.manualYaw(channels)
             self.handleFreeLookPointing()
-        
+            yaw = self.camYaw
+
         # Vechicle control on the zipline
         if self.pathHandler is not None:
-            self.pathHandler.move(channels)
+            self.pathHandler.move(channels, yaw)
 
 
     def setupZipline(self):
@@ -268,14 +269,7 @@ class ZiplineShot():
 
     def manualGimbalTargeting(self):
         '''set gimbal targeting mode to manual'''
-        msg = self.vehicle.message_factory.mount_configure_encode(
-            0, 1,    # target system, target component
-            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  # mount_mode
-            1,  # stabilize roll
-            1,  # stabilize pitch
-            1,  # stabilize yaw
-        )
-        self.vehicle.send_mavlink(msg)
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
 
         # init the open loop gimbal pointing vars
         self.camYaw = camera.getYaw(self.vehicle)
@@ -306,38 +300,10 @@ class ZiplineShot():
         if self.camYaw < 0:
             self.camYaw += 360
 
-        # required for gimbals w/o Yaw
-        if channels[YAW] > 0:
-            self.camDir = 1
-        else:
-            self.camDir = -1
-
     def handleFreeLookPointing(self):
         '''Handle free look'''
-        # if we do have a gimbal, use mount_control to set pitch and yaw
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,                   # Target system, target component
-                self.camPitch * 100,    # Pitch in centidegrees
-                0.0,                    # Roll not used
-                self.camYaw * 100,      # Yaw in centidegrees
-                0                       # save position
-            )
-            self.vehicle.send_mavlink(msg)
-
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            msg = self.vehicle.message_factory.command_long_encode(
-                0, 1,           # target system, target component
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                0,              # confirmation
-                self.camYaw,    # param 1 - target angle
-                YAW_SPEED,      # param 2 - yaw speed
-                self.camDir,    # param 3 - direction
-                0.0,            # relative offset
-                0, 0, 0         # params 5-7 (unused)
-            )
-            self.vehicle.send_mavlink(msg)
+        # the vehicle takes its yaw from the position target
+        camera.pointGimbal(self.vehicle, self.camPitch, self.camYaw)
 
 
     def handleSpotLock(self, channels):
@@ -381,7 +347,7 @@ class ZiplineShot():
     # moves an offset of the ROI altitude up or down
     def updateROIAlt(self, rawPaddleValue):
         # no gimbal, no reason to change ROI
-        if self.vehicle.mount_status[0] == None:
+        if not camera.hasGimbal(self.vehicle):
             return
 
         if abs(rawPaddleValue) > MIN_PADDLE_THRESHOLD:

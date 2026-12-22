@@ -77,7 +77,7 @@ class TestMove(unittest.TestCase):
 
             for ticks in range(1,ticksRequired+1):
                 #run controller tick
-                returnSpeed = self.handler.move( channels )
+                returnSpeed = self.handler.move( channels, 0 )
                 #make sure we are targeted to the right loc
             self.assertEqual(returnSpeed, vectorPathHandler.MAX_PATH_SPEED)
 
@@ -97,7 +97,7 @@ class TestMove(unittest.TestCase):
             
             for ticks in range(1,ticksRequired+1):
                 #run controller tick
-                returnSpeed = self. handler.move( channels )
+                returnSpeed = self. handler.move( channels, 0 )
                 #make sure we are targeted to the right loc
                 self.assertGreaterEqual(returnSpeed, 0.0)
             self.assertEqual(returnSpeed, vectorPathHandler.MAX_PATH_SPEED)
@@ -117,7 +117,7 @@ class TestMove(unittest.TestCase):
         channels = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] #Stick forward
         channels[PITCH] = -1.0
         
-        returnSpeed = self.handler.move( channels )
+        returnSpeed = self.handler.move( channels, 0 )
         self.assertGreaterEqual(returnSpeed, self.handler.cruiseSpeed)
 
 
@@ -128,6 +128,6 @@ class TestMove(unittest.TestCase):
         self.handler.currentSpeed = self.handler.cruiseSpeed #start out at cruise
         channels = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] #Stick backward
         channels[PITCH] = 1.0
-        returnSpeed = self.handler.move( channels )
+        returnSpeed = self.handler.move( channels, 0 )
         self.assertLessEqual(returnSpeed, self.handler.cruiseSpeed)
 

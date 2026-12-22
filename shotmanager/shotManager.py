@@ -19,6 +19,7 @@ sys.path.append(path.realpath(''))
 # Managers imports
 import buttonManager
 import appManager
+import camera
 import rcManager
 from GoProConstants import *
 import GoProManager
@@ -118,13 +119,10 @@ class ShotManager():
         self.inputs = [self.rcMgr.server, self.appMgr.server]
         self.outputs = []
 
-		#check if gimbal is present
-        if self.vehicle.gimbal.yaw is not None:
-	        logger.log("[shot]: Gimbal detected.")
-	        # Initialize gimbal to RC targeting
-	        self.vehicle.gimbal.release()
-        else:
-            logger.log("[shot]: No gimbal detected.")
+        # Initialize gimbal to RC targeting. The gimbal may still be starting up,
+        # so camera.py logs it once the autopilot reports it.
+        camera.trackGimbal(self.vehicle)
+        camera.releaseGimbal(self.vehicle)
 
         # mark first tick time
         self.timeOfLastTick = monotonic.monotonic()
@@ -282,7 +280,7 @@ class ShotManager():
                 self.curController = None
 
                 # re-enable manual gimbal controls (RC Targeting mode)
-                self.vehicle.gimbal.release()
+                camera.releaseGimbal(self.vehicle)
 
                 # disable the stick re-mapper
                 self.rcMgr.enableRemapping( False )
@@ -353,7 +351,7 @@ class ShotManager():
             self.curController = None
 
         # re-enable manual gimbal controls (RC Targeting mode)
-        self.vehicle.gimbal.release()
+        camera.releaseGimbal(self.vehicle)
 
         # disable the stick re-mapper
         self.rcMgr.enableRemapping( False )

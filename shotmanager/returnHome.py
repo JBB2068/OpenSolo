@@ -112,7 +112,6 @@ class returnHomeShot():
         # Camera control
         self.camYaw = camera.getYaw(self.vehicle)
         self.camPitch = camera.getPitch(self.vehicle)
-        self.camDir = 1
         self.manualGimbalTargeting()
 
 
@@ -285,14 +284,7 @@ class returnHomeShot():
 
     def manualGimbalTargeting(self):
         '''set gimbal targeting mode to manual'''
-        msg = self.vehicle.message_factory.mount_configure_encode(
-            0, 1,    # target system, target component
-            mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  # mount_mode
-            1,  # stabilize roll
-            1,  # stabilize pitch
-            1,  # stabilize yaw
-        )
-        self.vehicle.send_mavlink(msg)
+        camera.setMountMode(self.vehicle, mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
 
         # init the open loop gimbal pointing vars
         self.camYaw = camera.getYaw(self.vehicle)
@@ -323,37 +315,8 @@ class returnHomeShot():
         if self.camYaw < 0:
             self.camYaw += 360
 
-        # required for gimbals w/o Yaw
-        if channels[YAW] > 0:
-            self.camDir = 1
-        else:
-            self.camDir = -1
-
 
     def handleFreeLookPointing(self):
         '''Handle free look'''
-        # if we do have a gimbal, use mount_control to set pitch and yaw
-        if self.vehicle.mount_status[0] is not None:
-            msg = self.vehicle.message_factory.mount_control_encode(
-                0, 1,    # target system, target component
-                # pitch is in centidegrees
-                self.camPitch * 100.0,
-                0.0,  # roll
-                # yaw is in centidegrees
-                self.camYaw * 100.0,
-                0  # save position
-            )
-        else:
-            # if we don't have a gimbal, just set CONDITION_YAW
-            msg = self.vehicle.message_factory.command_long_encode(
-                0, 0,    # target system, target component
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW,  # command
-                0,  # confirmation
-                self.camYaw,  # param 1 - target angle
-                YAW_SPEED,  # param 2 - yaw speed
-                self.camDir,  # param 3 - direction XXX
-                0.0,  # relative offset
-                0, 0, 0  # params 5-7 (unused)
-            )
-        self.vehicle.send_mavlink(msg)
+        camera.pointCamera(self.vehicle, self.camPitch, self.camYaw)
 

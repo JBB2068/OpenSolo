@@ -671,12 +671,13 @@ class TestUpdateMountStatus(unittest.TestCase):
         self.shot.followState = FOLLOW_FREELOOK
         
         self.shot.updateMountStatus()
-        self.shot.vehicle.message_factory.mount_configure_encode.assert_called_with(
+        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
                     0, 1,    # target system, target component
-                    mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING,  #mount_mode
-                    1,  # stabilize roll
-                    1,  # stabilize pitch
-                    1,  # stabilize yaw
+                    mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                    0, # confirmation
+                    mavutil.mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING, # param 1 - mount mode
+                    1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                    0, 0, 0 # params 5-7 (unused)
                     )
 
         assert self.shot.vehicle.send_mavlink.called
@@ -685,12 +686,13 @@ class TestUpdateMountStatus(unittest.TestCase):
         self.shot.followState = FOLLOW_ORBIT
         
         self.shot.updateMountStatus()
-        self.shot.vehicle.message_factory.mount_configure_encode.assert_called_with(
+        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
                         0, 1,    # target system, target component
-                        mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT,  #mount_mode
-                        1,  # stabilize roll
-                        1,  # stabilize pitch
-                        1,  # stabilize yaw
+                        mavutil.mavlink.MAV_CMD_DO_MOUNT_CONFIGURE, # command
+                        0, # confirmation
+                        mavutil.mavlink.MAV_MOUNT_MODE_GPS_POINT, # param 1 - mount mode
+                        1, 1, 1, # params 2-4 - stabilize roll, pitch, yaw
+                        0, 0, 0 # params 5-7 (unused)
                         )
         assert self.shot.vehicle.send_mavlink.called
 
@@ -767,16 +769,18 @@ class TestManualYaw(unittest.TestCase):
         assert self.shot.camYaw == -999
 
 
-    def testPositiveYawPositiveDirectionOfSpin(self):
+    def testPositiveYaw(self):
+        self.shot.camYaw = 90
         self.channels[YAW] = 0.5
         self.shot.manualYaw(self.channels)
-        assert self.shot.camDir == 1
+        assert self.shot.camYaw > 90
 
-    def testNegativeYawNegativeDirectionOfSpin(self):
+    def testNegativeYaw(self):
+        self.shot.camYaw = 90
         self.channels[YAW] = -0.5
         self.shot.manualYaw(self.channels)
-        assert self.shot.camDir == -1
-    
+        assert self.shot.camYaw < 90
+
     def testLargeValue(self):
         self.channels[YAW] = -0.1
         self.shot.camYaw = 380
@@ -806,8 +810,6 @@ class TestHandleFreeLookPointing(unittest.TestCase):
 
         self.shot.camYaw = float( 1.111333 )
         self.shot.camPitch = float (2.55556666 )
-        self.shot.camDir = 1
-        
 
     def testWithGimbal(self):
         ''' With a gimbal, use  mount_control to control pitch/yaw '''
@@ -823,21 +825,11 @@ class TestHandleFreeLookPointing(unittest.TestCase):
                                             )
 
     def testNoGimbal(self):
-        ''' Without a gimbal, we only use condition_yaw to control '''
-        # no gimbal
+        ''' Without a gimbal there is nothing to point. The position target turns the vehicle '''
         self.shot.vehicle.mount_status = [None, None, None]
-        yawDir = 1
+        self.shot.vehicle.send_mavlink.reset_mock()
         self.shot.handleFreeLookPointing()
-        self.shot.vehicle.message_factory.command_long_encode.assert_called_with(
-                                            0, 0,    # target system, target component
-                                            mavutil.mavlink.MAV_CMD_CONDITION_YAW, #command
-                                            0, #confirmation
-                                            self.shot.camYaw, # param 1 - target angle
-                                            follow.YAW_SPEED, # param 2 - yaw speed
-                                            yawDir, # param 3 - direction
-                                            0.0, # relative offset
-                                            0, 0, 0 # params 5-7 (unused)
-                                            )
+        assert not self.shot.vehicle.send_mavlink.called
 
 
 class testHandleLookAtMePointing(unittest.TestCase):
