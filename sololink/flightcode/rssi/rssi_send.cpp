@@ -8,7 +8,8 @@
 #include <linux/nl80211.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/c_library/ardupilotmega/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include "util.h"
 
 /*
@@ -248,6 +249,9 @@ static void log_survey_info(const survey_info_t *curr, const survey_info_t *prev
  */
 int main(int argc, char *argv[])
 {
+    // Locally made MAVLink messages go out as MAVLink1 so stock peers
+    // (older Artoo firmware, gimbal) can read them; see mavlink_frame.h
+    mav_compat_init(MAVLINK_COMM_0);
     int opt;
     uint64_t now_us;
     uint64_t next_us;

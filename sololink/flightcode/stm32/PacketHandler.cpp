@@ -70,10 +70,12 @@ void PacketHandler::downHandler(int ser_fd, uint32_t debug)
     char buf[BUFSIZE];
     socklen_t addrlen = sizeof(_sock);
     int recvlen;
-    char msg[1024];
     int encodedLen;
     // downHandler() only called in the context of stm32.cpp::downstream_task
-    // so a single instance of slipEnc is okay
+    // so a single instance of slipEnc is okay. Its output buffer must be static
+    // too: the encoder keeps a pointer to it, which used to point into the stack
+    // frame of the first call.
+    static char msg[1024];
     static SLIPEncoder *slipEnc = new SLIPEncoder(msg, sizeof(msg));
 
     // First byte is the data type.  This will be
@@ -82,7 +84,8 @@ void PacketHandler::downHandler(int ser_fd, uint32_t debug)
 
     // Attempt to receive data.  This should be good since we got here from
     // a select()
-    recvlen = recvfrom(_sock_fd, &buf[1], BUFSIZE, 0, (struct sockaddr *)&_sock, &addrlen);
+    // buf[0] holds the packet id, so only BUFSIZE - 1 bytes are left
+    recvlen = recvfrom(_sock_fd, &buf[1], BUFSIZE - 1, 0, (struct sockaddr *)&_sock, &addrlen);
 
 #ifdef INCLUDE_SERIAL_LOG
     extern SerialLog *serialLog;

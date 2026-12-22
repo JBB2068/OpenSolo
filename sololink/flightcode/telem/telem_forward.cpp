@@ -28,7 +28,7 @@
 #include "util.h"
 #include "RcLock.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
-#include "../mavlink/c_library/common/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include "../ini/cpp/INIReader.h"
 #include <signal.h>
 #include <syslog.h>
@@ -564,18 +564,19 @@ void *upstream_task(void *)
         if (recvlen > 0) {
 
             // check that datagram can be a valid mavlink message
-            if (recvlen < 8) {
-                // too short - need enough for 6-byte header and 2-byte crc
+            if (recvlen < MAV_V1_HEADER_LEN + MAV_CRC_LEN ||
+                (buf[0] == MAV_STX_V2 && recvlen < MAV_V2_HEADER_LEN + MAV_CRC_LEN)) {
+                // too short - need enough for the header and 2-byte crc
                 pthread_mutex_lock(&mutex_upStats);
                 upBadShort++;
                 pthread_mutex_unlock(&mutex_upStats);
-            } else if (buf[0] != 254) {
-                // bad magic - first byte should always be 254
+            } else if (!mav_is_stx(buf[0])) {
+                // bad magic - first byte should be 0xFE (MAVLink1) or 0xFD (MAVLink2)
                 pthread_mutex_lock(&mutex_upStats);
                 upBadMagic++;
                 pthread_mutex_unlock(&mutex_upStats);
-            } else if (recvlen != (buf[1] + 8)) {
-                // bad length - total packet length is header(6) + len(buf[1]) + crc(2)
+            } else if ((unsigned)recvlen != mav_frame_len((const uint8_t *)buf, recvlen)) {
+                // bad length - one datagram must hold exactly one frame
                 pthread_mutex_lock(&mutex_upStats);
                 upBadLength++;
                 pthread_mutex_unlock(&mutex_upStats);
@@ -589,18 +590,24 @@ void *upstream_task(void *)
 
 #if 1 // debug
 
-                if (buf[5] == MAVLINK_MSG_ID_SET_MODE) {
+                const uint8_t *frame = (const uint8_t *)buf;
+                const uint32_t up_msgid = mav_frame_msgid(frame);
+
+                if (up_msgid == MAVLINK_MSG_ID_SET_MODE) {
                     syslog(LOG_INFO, "SET_MODE: from %s:%d", inet_ntoa(remaddr.sin_addr),
                            ntohs(remaddr.sin_port));
                     // we don't have a mav_msg to use for unpacking
                     // custom_mode is the first four bytes, little endian
-                    syslog(LOG_INFO, "SET_MODE: len=%u src_sys=%u src_comp=%u", unsigned(buf[1]),
-                           unsigned(buf[3]), unsigned(buf[4]));
-                    if (unsigned(buf[1]) == MAVLINK_MSG_ID_SET_MODE_LEN)
+                    const uint8_t *pl = frame + mav_header_len(frame);
+                    syslog(LOG_INFO, "SET_MODE: v%u len=%u src_sys=%u src_comp=%u",
+                           frame[0] == MAV_STX_V2 ? 2u : 1u, unsigned(frame[1]),
+                           unsigned(mav_frame_sysid(frame)), unsigned(mav_frame_compid(frame)));
+                    // MAVLink2 may trim trailing zero bytes, so only log a full payload
+                    if (unsigned(frame[1]) == MAVLINK_MSG_ID_SET_MODE_LEN)
                         syslog(LOG_INFO,
                                "SET_MODE: custom_mode=%u.%u.%u.%u target_system=%u base_mode=%u",
-                               unsigned(buf[9]), unsigned(buf[8]), unsigned(buf[7]),
-                               unsigned(buf[6]), unsigned(buf[10]), unsigned(buf[11]));
+                               unsigned(pl[3]), unsigned(pl[2]), unsigned(pl[1]), unsigned(pl[0]),
+                               unsigned(pl[4]), unsigned(pl[5]));
                 }
 
 #endif // debug
@@ -667,9 +674,10 @@ void *upstream_task(void *)
                 discard = false;
 
                 if (rc_locked) {
-                    if (buf[5] == MAVLINK_MSG_ID_COMMAND_LONG) {
+                    if (up_msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+                        // MAVLINK_COMM_1: COMM_0 belongs to the downstream thread's parser
                         for (i = 0; i < recvlen; ++i) {
-                            if (mavlink_parse_char(MAVLINK_COMM_0, buf[i], &mav_msg, &mav_status)) {
+                            if (mavlink_parse_char(MAVLINK_COMM_1, buf[i], &mav_msg, &mav_status)) {
                                 mavlink_msg_command_long_decode(&mav_msg, &mav_cmd_long);
                                 if (mav_cmd_long.command == MAV_CMD_COMPONENT_ARM_DISARM &&
                                     mav_cmd_long.param1 == 1) {
@@ -694,7 +702,8 @@ void *upstream_task(void *)
                 }
 
                 if (client != NULL) {
-                    set_seen_sysid_compid_from_client(buf[3], buf[4], client);
+                    set_seen_sysid_compid_from_client(mav_frame_sysid(frame),
+                                                      mav_frame_compid(frame), client);
                 }
             } // sanity checked as possibly good mavlink message
 
@@ -883,6 +892,54 @@ bool artoo_should_get_msg(const mavlink_message_t &msg)
     return true;
 }
 
+/***********************************************************************
+ Controller software before Open Solo 4.1.0 (Artoo's STM32 firmware and the
+ controller-side telemetry that the app talks to) reads only MAVLink1.
+ artooMavlink2 in sololink.conf says whether the paired controller reads
+ MAVLink2. If it does not, MAVLink2 frames for it are re-packed as
+ MAVLink1: the payload is padded back to the message's base length
+ (MAVLink2 trims trailing zeros, extension fields are dropped) and the
+ checksum redone. Messages with ids above 255 have no MAVLink1 form and are
+ not sent to it.
+
+ Returns the frame to send in *out and its length, or 0 to skip the
+ message. *out is either frame itself (no change needed) or buf.
+***********************************************************************/
+static bool artooMavlink2 = false;
+
+static int artoo_frame(const mavlink_message_t &msg, const uint8_t *frame, int frameLen,
+                       uint8_t *buf, const uint8_t **out)
+{
+    if (artooMavlink2 || msg.magic != MAVLINK_STX) {
+        *out = frame;
+        return frameLen;
+    }
+    if (msg.msgid > 255)
+        return 0;
+    const mavlink_msg_entry_t *entry = mavlink_get_msg_entry(msg.msgid);
+    if (entry == NULL)
+        return 0;
+    const uint8_t len = entry->min_msg_len;
+    const uint8_t n = msg.len < len ? msg.len : len;
+    buf[0] = MAVLINK_STX_MAVLINK1;
+    buf[1] = len;
+    buf[2] = msg.seq;
+    buf[3] = msg.sysid;
+    buf[4] = msg.compid;
+    buf[5] = (uint8_t)msg.msgid;
+    memcpy(&buf[MAV_V1_HEADER_LEN], _MAV_PAYLOAD(&msg), n);
+    memset(&buf[MAV_V1_HEADER_LEN + n], 0, len - n);
+    // checksum covers everything after the start byte, then CRC_EXTRA
+    uint16_t crc;
+    crc_init(&crc);
+    crc_accumulate_buffer(&crc, (const char *)&buf[1], MAV_V1_HEADER_LEN - 1 + len);
+    crc_accumulate(entry->crc_extra, &crc);
+    buf[MAV_V1_HEADER_LEN + len] = crc & 0xff;
+    buf[MAV_V1_HEADER_LEN + len + 1] = crc >> 8;
+    *out = buf;
+    return MAV_V1_HEADER_LEN + len + MAV_CRC_LEN;
+}
+
 void *downstream_task(void *)
 {
     int readlen;
@@ -1010,12 +1067,20 @@ void *downstream_task(void *)
 
                             pthread_mutex_lock(&mutex_downStats);
                             downMsgs++;
-                            downMsgsById[msg.msgid]++;
+                            // MAVLink2 ids are 24 bits; the stats table covers 0..255
+                            if (msg.msgid < (uint32_t)ID_MAX)
+                                downMsgsById[msg.msgid]++;
                             downBytes += messageLen;
                             pthread_mutex_unlock(&mutex_downStats);
 
                             // Start with the artoo
-                            if (artoo_should_get_msg(msg)) {
+                            uint8_t artoo_buf[MAVLINK_MAX_PACKET_LEN];
+                            const uint8_t *artoo_msg = NULL;
+                            int artooLen = 0;
+                            if (artoo_should_get_msg(msg))
+                                artooLen = artoo_frame(msg, (const uint8_t *)mav_msg_buf,
+                                                       messageLen, artoo_buf, &artoo_msg);
+                            if (artooLen > 0) {
                                 /* If there isn't enough room in the LinkPacket to store this
                                  * message,
                                  * send the current LinkPacket along and make this message the first
@@ -1023,7 +1088,7 @@ void *downstream_task(void *)
                                  * the next LinkPacket. Worst case, this message will get there in
                                  * another
                                  * 100ms */
-                                if (messageLen > (packet.MAX_PAYLOAD - payload_used)) {
+                                if (artooLen > (packet.MAX_PAYLOAD - payload_used)) {
                                     /* Force a send */
                                     syslog(LOG_ERR, "Message too large for aggregate buffer, "
                                                     "sending LinkPacket first");
@@ -1058,14 +1123,14 @@ void *downstream_task(void *)
                                 }
 
                                 /* Put the packet into our packet buffer */
-                                memcpy(p_packet_payload, mav_msg_buf, messageLen);
-                                p_packet_payload += messageLen;
+                                memcpy(p_packet_payload, artoo_msg, artooLen);
+                                p_packet_payload += artooLen;
 
                                 /* If this is the first packet, set the timestamp */
                                 if (!payload_used)
                                     packet.tf_recv_us = now_us;
 
-                                payload_used += messageLen;
+                                payload_used += artooLen;
                             }
                             // Continue with any other connected clients
                             pthread_mutex_lock(&mutex_clients);
@@ -1387,6 +1452,11 @@ int main(void)
 
     /* Whether to set system time from GPS or not */
     useGpsTime = reader.GetBoolean("solo", "useGpsTime", true);
+
+    // MAVLink2 to the controller only once its software reads it (see artoo_frame)
+    artooMavlink2 = reader.GetBoolean("solo", "artooMavlink2", false);
+    syslog(LOG_INFO, "controller link: %s",
+           artooMavlink2 ? "MAVLink2 passed through" : "MAVLink2 re-packed as MAVLink1");
 
     /* Downstream telemetry TOS */
     int tos = reader.GetInteger("solo", "telemDownTos", 0x7f);

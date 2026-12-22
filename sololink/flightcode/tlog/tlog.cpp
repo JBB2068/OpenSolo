@@ -22,8 +22,9 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include "Log.h"
-#include "../mavlink/c_library/common/mavlink.h"
+// ardupilotmega first, so the CRC table covers the whole dialect
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
+#include "../mavlink/mavlink_frame.h"
 #include "util.h"
 
 using namespace std;
@@ -180,7 +181,7 @@ void dump_versions(void)
     memcpy(stringbuf, s_all_vers.c_str(), len);
 
     // Pack into a statustext message
-    mavlink_msg_statustext_pack(0, 0, &mav_msg, MAV_SEVERITY_INFO, stringbuf);
+    mavlink_msg_statustext_pack(0, 0, &mav_msg, MAV_SEVERITY_INFO, stringbuf, 0, 0);
 
     // Pull the char buffer out of the mavlink message (len reused here)
     len = mavlink_msg_to_send_buffer((uint8_t *)buf, &mav_msg);
@@ -231,13 +232,12 @@ void UDP_task(void)
             buf_ptr = buf;
             while (1) {
                 /*Make sure this is a mavlink message.  If its not, bail out of this whole thing */
-                if (buf_ptr[0] != 0xFE)
+                msglen = mav_frame_len(buf_ptr, (buf + recvlen) - buf_ptr);
+                if (msglen == 0 || buf_ptr + msglen > buf + recvlen)
                     break;
 
-                msglen = buf_ptr[1] + 8;
-
                 // If we get a "disarm" from MAVLINK, roll the log here
-                if (buf_ptr[5] == MAVLINK_MSG_ID_HEARTBEAT) {
+                if (mav_frame_msgid(buf_ptr) == MAVLINK_MSG_ID_HEARTBEAT) {
                     for (int i = 0; i < msglen; ++i) {
                         if (mavlink_parse_char(MAVLINK_COMM_0, buf_ptr[i], &mav_msg, &mav_status)) {
                             mavlink_msg_heartbeat_decode(&mav_msg, &heartbeat);
@@ -289,6 +289,9 @@ Description: The main function.  Initializes and runs the serial and
 ***********************************************************************/
 int main(void)
 {
+    // Locally made MAVLink messages go out as MAVLink1 so stock peers
+    // (older Artoo firmware, gimbal) can read them; see mavlink_frame.h
+    mav_compat_init(MAVLINK_COMM_0);
     logfile = new Log("/log/solo.tlog", MAX_LOGFILE_SIZE, MAX_LOG_FILES, true);
 
     if (!logfile->log_fd) {

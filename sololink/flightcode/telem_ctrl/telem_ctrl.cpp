@@ -22,6 +22,7 @@
 #include "link_packet.h"
 #include "mutex.h"
 #include "net_wmm.h"
+#include "../mavlink/mavlink_frame.h"
 
 /*
 * telem_ctrl
@@ -605,7 +606,7 @@ static void *tlm_main(void *)
                 int skipped;
                 if ((skipped = can_log_error(now_us)) >= 0)
                     syslog(LOG_ERR, "[%u] received runt packet (%d bytes)", skipped, res);
-            } else if (packet.payload[0] != 254) {
+            } else if (!mav_is_stx(packet.payload[0])) {
                 int skipped;
                 if ((skipped = can_log_error(now_us)) >= 0)
                     syslog(LOG_ERR, "[%u] received bad magic (0x%02x)", skipped, packet.payload[0]);
@@ -625,20 +626,27 @@ static void *tlm_main(void *)
                 /* Run through the entire datagram and check each sequence and sys/comp.
                  * Also check for a GPS time that we can set the clock to */
                 uint8_t *p_payload = packet.payload;
-                while (p_payload < ((uint8_t *)&packet + res)) {
-                    uint8_t seq = p_payload[2];
-                    uint8_t sys_id = p_payload[3];
-                    uint8_t comp_id = p_payload[4];
+                uint8_t *p_end = (uint8_t *)&packet + res;
+                while (p_payload < p_end) {
+                    // MAVLink1 or MAVLink2 frame (see mavlink_frame.h); a whole frame
+                    // always includes its header
+                    unsigned frame_len = mav_frame_len(p_payload, p_end - p_payload);
+                    if (frame_len == 0 || frame_len > (unsigned)(p_end - p_payload))
+                        break;
 
-                    source_check(sys_id, comp_id, seq);
+                    source_check(mav_frame_sysid(p_payload), mav_frame_compid(p_payload),
+                                 mav_frame_seq(p_payload));
 
-                    if (!got_gps_time && p_payload[5] == MAVLINK_MSG_ID_SYSTEM_TIME) {
+                    if (!got_gps_time && mav_frame_msgid(p_payload) == MAVLINK_MSG_ID_SYSTEM_TIME) {
                         // XXX hefty magic here
-                        //   usec since unix epoch is bytes 6..13, little-endian
+                        //   usec since unix epoch is the first 8 payload bytes, little-endian;
+                        //   MAVLink2 may have trimmed trailing zero bytes
+                        const uint8_t *pl = p_payload + mav_header_len(p_payload);
+                        const unsigned pl_len = p_payload[1];
                         int b;
                         uint64_t time_us = 0;
-                        for (b = 13; b >= 6; b--)
-                            time_us = time_us * 256 + p_payload[b];
+                        for (b = 7; b >= 0; b--)
+                            time_us = time_us * 256 + ((unsigned)b < pl_len ? pl[b] : 0);
                         if (time_us != 0) {
                             char buf[32];
                             syslog(LOG_INFO, "gps time %s", clock_tostr_r(time_us, buf));
@@ -650,7 +658,7 @@ static void *tlm_main(void *)
                         }
                     }
 
-                    p_payload += (8 + p_payload[1]); // Increase by the length of the payload+header
+                    p_payload += frame_len; // whole frame: header, payload, crc (and signature)
                 }
 
                 /* check source port */

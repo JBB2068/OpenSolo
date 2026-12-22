@@ -13,7 +13,6 @@
 
 #include "INIReader.h"
 #include "../mavlink/c_library/ardupilotmega/mavlink.h"
-#include "../mavlink/c_library/common/mavlink.h"
 
 #include <netinet/in.h>
 

@@ -6,6 +6,7 @@
 // #include <arpa/inet.h>
 
 #include "la-log.h"
+#include "../mavlink/mavlink_frame.h"
 
 #define UNUSED __attribute__((unused))
 
@@ -93,11 +94,12 @@ bool Telem_Forwarder_Client::sane_telem_forwarder_packet(uint8_t *pkt, uint16_t 
         la_log(LOG_ERR, "received runt packet (%d bytes)", pktlen);
         return false;
     }
-    if (pkt[0] != 254) {
+    if (!mav_is_stx(pkt[0])) {
         la_log(LOG_ERR, "received bad magic (0x%02x)", pkt[0]);
         return false;
     }
-    if (pkt[1] != (pktlen - 8)) {
+    // one whole MAVLink1 or MAVLink2 frame per datagram
+    if (mav_frame_len(pkt, pktlen) != pktlen) {
         la_log(LOG_ERR, "inconsistent length (%u, %u)", pkt[1], pktlen);
         return false;
     }
