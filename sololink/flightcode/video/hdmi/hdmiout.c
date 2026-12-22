@@ -1,4 +1,5 @@
 #include <gst/gst.h>
+#include <stdio.h>
 #include <sys/ioctl.h>
 #include <fcntl.h>
 #include <linux/videodev2.h>
@@ -17,6 +18,13 @@
 
 /* Maximum length of an sprop string */
 const int sprop_max_len = 256;
+
+/* hdmiout grows by about 2 MB an hour while it shows video (inside the
+ * GStreamer/VPU libraries). Until that is found, it exits once its resident
+ * memory passes this size and inittab starts it again: about every 13 hours of
+ * video, with a gap of a second or two until the next sprop from the Solo. */
+#define RSS_LIMIT_KB (32 * 1024)
+#define RSS_CHECK_LOOPS 600 // the main loop runs every 100 ms: check once a minute
 
 GstElement *pipeline;
 GstElement *source;
@@ -232,6 +240,19 @@ int oob_receive_sprop(int fd, char *sprop)
     return recvlen;
 }
 
+/* Resident memory of this process in kB, or 0 if it can't be read */
+long rss_kb(void)
+{
+    long size = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (f == NULL)
+        return 0;
+    if (fscanf(f, "%ld %ld", &size, &resident) != 2)
+        resident = 0;
+    fclose(f);
+    return resident * (sysconf(_SC_PAGESIZE) / 1024);
+}
+
 /* The main entry point.  Arguments are currently only
  * for gstreamer
  */
@@ -239,6 +260,7 @@ int main(int argc, char *argv[])
 {
     char sprop[sprop_max_len];
     char last_sprop[sprop_max_len];
+    int loops = 0;
     memset(sprop, 0, sprop_max_len);
     memset(last_sprop, 0, sprop_max_len);
     int oob_sock_fd;
@@ -291,6 +313,16 @@ int main(int argc, char *argv[])
         // Check the HDMI connection state
         if (!hdmi_connected()) {
             break; // Exit and let inittab restart us
+        }
+
+        // Also once the memory growth has passed the limit
+        if (++loops >= RSS_CHECK_LOOPS) {
+            long rss = rss_kb();
+            loops = 0;
+            if (rss > RSS_LIMIT_KB) {
+                syslog(LOG_INFO, "Using %ld kB, more than %d kB: restarting", rss, RSS_LIMIT_KB);
+                break;
+            }
         }
 
         // Look for new data on the OOB port
