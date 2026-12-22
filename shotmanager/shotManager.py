@@ -47,8 +47,15 @@ except ImportError:
 
 logger = shotLogger.logger
 
-WPNAV_ACCEL_DEFAULT = 200
-ATC_ACCEL_DEFAULT = 36000
+# Parameters that newer Copter versions renamed and changed to SI units.
+# old name : (new name, multiplier from the new unit to the old one)
+RENAMED_PARAMS = {
+    "WPNAV_ACCEL" : ("WP_ACC", 100.0),
+    "WPNAV_ACCEL_Z" : ("WP_ACC_Z", 100.0),
+    "WPNAV_SPEED" : ("WP_SPD", 100.0),
+    "PILOT_VELZ_MAX" : ("PILOT_SPD_UP", 100.0),
+    "RTL_ALT" : ("RTL_ALT_M", 100.0),
+}
 
 
 class ShotManager():
@@ -286,7 +293,6 @@ class ShotManager():
                     self.vehicle.mode = VehicleMode("LOITER")
             else:
                 self.curController = ShotFactory.get_shot_obj(shot, self.vehicle, self)
-                self.setATCaccel(36000)
 
             # update currentShot
             self.currentShot = shot
@@ -448,8 +454,17 @@ class ShotManager():
 
     # This fetches and returns the value of the parameter matching the given name
     # If the parameter is not found, returns the given default value instead
+    # Use the old name and unit for anything in RENAMED_PARAMS
     def getParam(self, name, default=None):
-        self.paramValue = self.vehicle.parameters.get(name, wait_ready=False) or default
+        self.paramValue = self.vehicle.parameters.get(name, wait_ready=False)
+
+        if self.paramValue is None and name in RENAMED_PARAMS:
+            newName, scale = RENAMED_PARAMS[name]
+            self.paramValue = self.vehicle.parameters.get(newName, wait_ready=False)
+            if self.paramValue is not None:
+                self.paramValue *= scale
+
+        self.paramValue = self.paramValue or default
         logger.log("[SHOT]: Parameter %s is %d" %(name, self.paramValue))
         return self.paramValue
 
@@ -457,11 +472,6 @@ class ShotManager():
     def setParam(self, name, value):
         logger.log("[SHOT]: Setting parameter %s to %d" %(name, value))
         return self.vehicle.parameters.set(name, value)
-
-    # Set the ATC_ACCEL_P and ATC_ACCEL_R parameters
-    def setATCaccel(self,val):
-        self.setParam("ATC_ACCEL_P_MAX",val)
-        self.setParam("ATC_ACCEL_R_MAX",val)
 
     # we call this at our UPDATE_RATE
     # drives the shots as well as anything else timing-dependent
