@@ -142,6 +142,9 @@ class OrbitShot():
         # call path controller
         pos, vel = self.pathController.move(channels, self.pathHandler.cruiseSpeed, self.roi)
 
+        # Convert from NEU to NED to send to autopilot
+        vel.z *= -1
+
         # mavlink expects 10^7 integer for accuracy
         latInt = int(pos.lat * 10000000)
         lonInt = int(pos.lon * 10000000)

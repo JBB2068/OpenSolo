@@ -128,7 +128,7 @@ class VectorPathHandler(PathHandler):
         velVector  = self.unitVector * self.currentSpeed
 
         # Convert NEU to NED velocity
-        #velVector.z = -velVector.z
+        velVector.z = -velVector.z
 
         # generate a new Location from our offset vector and initial location
         loc = location_helpers.addVectorToLocation(self.initialLocation, offsetVector)
