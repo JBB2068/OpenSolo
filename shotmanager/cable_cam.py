@@ -290,13 +290,13 @@ class CableCamShot():
 
     # if we can handle the button we do
     def handleButton(self, button, event):
-        if button == btn_msg.ButtonA and event == btn_msg.Press:
+        if button == btn_msg.ButtonA and event == btn_msg.ClickRelease:
             if len(self.waypoints) == 0:
                 self.recordLocation()
-        if button == btn_msg.ButtonB and event == btn_msg.Press:
+        if button == btn_msg.ButtonB and event == btn_msg.ClickRelease:
             if len(self.waypoints) == 1:
                 self.recordLocation()
-        if button == btn_msg.ButtonLoiter and event == btn_msg.Press:
+        if button == btn_msg.ButtonLoiter and event == btn_msg.ClickRelease:
             if self.pathHandler:
                 self.shotmgr.notifyPause(True)
                 self.pathHandler.togglePause()

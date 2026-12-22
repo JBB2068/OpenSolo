@@ -78,7 +78,7 @@ class returnHomeShot():
 
         # Exit the shot and use RTL Mode
         self.vehicle.mode = VehicleMode("RTL")
-        self.shotmgr.rcMgr.enableRemapping( false )
+        self.shotmgr.rcMgr.enableRemapping( False )
         return
         
         ##########################################################
@@ -117,6 +117,9 @@ class returnHomeShot():
 
 
     def handleRCs(self, channels):
+        # This shot only hands over to RTL (see __init__). Wait for the mode change to end it.
+        return
+
         # Freelook during all phases of RTL
         self.manualPitch(channels)
         self.manualYaw(channels)

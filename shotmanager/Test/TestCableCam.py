@@ -237,21 +237,21 @@ class TestHandleButton(unittest.TestCase):
         """ This should record a cable endpoint """
         self.controller.waypoints = []
         self.controller.recordLocation = Mock()
-        self.controller.handleButton( btn_msg.ButtonA, btn_msg.Press )
+        self.controller.handleButton( btn_msg.ButtonA, btn_msg.ClickRelease )
         self.controller.recordLocation.assert_called_with()
 
     def TestHandleBButtonRecordPoint(self):
         """ With one point, button B should record a point """
         self.controller.waypoints = [5]
         self.controller.recordLocation = Mock()
-        self.controller.handleButton( btn_msg.ButtonB, btn_msg.Press )
+        self.controller.handleButton( btn_msg.ButtonB, btn_msg.ClickRelease )
         self.controller.recordLocation.assert_called_with()
 
     def TestHandleAButtonDontRecordPoint(self):
         """ Already have two points, don't record a point """
         self.controller.waypoints = [1, 2]
         self.controller.recordLocation = Mock()
-        self.controller.handleButton( btn_msg.ButtonA, btn_msg.Press )
+        self.controller.handleButton( btn_msg.ButtonA, btn_msg.ClickRelease )
         self.assertFalse( self.controller.recordLocation.called )
 
     def TestPauseCruise(self):
@@ -260,7 +260,7 @@ class TestHandleButton(unittest.TestCase):
         self.controller.pathHandler.cruiseSpeed = 8.0
         self.controller.updateAppOptions = Mock()
         self.controller.pathHandler.isPaused = Mock(return_value = False)
-        self.controller.handleButton( btn_msg.ButtonLoiter, btn_msg.Press )
+        self.controller.handleButton( btn_msg.ButtonLoiter, btn_msg.ClickRelease )
         self.controller.pathHandler.togglePause.assert_called_with()
         self.controller.updateAppOptions.assert_called_with()
 
@@ -268,18 +268,18 @@ class TestHandleButton(unittest.TestCase):
         '''pause button resume cruising if already in pause'''
         self.controller.pathHandler = Mock()
         self.controller.pathHandler.cruiseSpeed = 0.0
-        self.controller.handleButton( btn_msg.ButtonLoiter, btn_msg.Press )
+        self.controller.handleButton( btn_msg.ButtonLoiter, btn_msg.ClickRelease )
         self.controller.pathHandler.togglePause.assert_called_with()
         self.controller.updateAppOptions.assert_called_with()
 
     def TestNotifyPauseLoiter(self):
         self.controller.pathHandler = None
-        self.controller.handleButton(btn_msg.ButtonLoiter, btn_msg.Press)
+        self.controller.handleButton(btn_msg.ButtonLoiter, btn_msg.ClickRelease)
         self.controller.shotmgr.notifyPause.assert_called_with(False)
 
     def TestNotifyPauseGuided(self):
         self.controller.pathHandler = Mock()
-        self.controller.handleButton(btn_msg.ButtonLoiter, btn_msg.Press)
+        self.controller.handleButton(btn_msg.ButtonLoiter, btn_msg.ClickRelease)
         self.controller.shotmgr.notifyPause.assert_called_with(True)
 
 
