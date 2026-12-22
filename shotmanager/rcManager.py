@@ -105,6 +105,12 @@ class rcManager():
             self.channels = None
 
 
+    def getChannels(self):
+        '''The controller's channels as received, or None if there are none'''
+        if self.channels is None or self.channels[THROTTLE] <= THROTTLE_FAILSAFE:
+            return None
+        return self.channels
+
     def rcCheck(self):
         self.numTicksSinceRCUpdate += 1
 

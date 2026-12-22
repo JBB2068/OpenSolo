@@ -313,6 +313,13 @@ class TestCameraCallback(unittest.TestCase):
         self.mgr.camera_feedback_callback( self.mgr.vehicle, "camera_feedback", Mock() )
         self.assertTrue(self.mgr.goproManager.handleRecordCommand.called)
 
+    def testCameraTriggerCallbackWithoutGoPro(self):
+        """ The autopilot's own camera has already taken the photo. Another one would never stop """
+        self.mgr.vehicle.mode.name = 'AUTO'
+        self.mgr.goproManager.handleRecordCommand = Mock()
+        self.mgr.camera_feedback_callback( self.mgr.vehicle, "camera_feedback", Mock() )
+        self.assertFalse(self.mgr.goproManager.handleRecordCommand.called)
+
     def testCameraTriggerCallbackIsNotAutoMission(self):
         self.mgr.vehicle.mode.name = 'GUIDED'
         self.mgr.goproManager = Mock()

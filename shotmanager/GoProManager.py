@@ -392,8 +392,24 @@ class GoProManager():
         return True
 
     # handle a call to start/stop/toggle recording on the given mode
+    def isConnected(self):
+        return self.status not in (mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_DISCONNECTED,
+                                   mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_INCOMPATIBLE)
+
+    def startVideo(self):
+        '''Start recording on whichever camera we have'''
+        if self.isConnected():
+            self.handleRecordCommand(CAPTURE_MODE_VIDEO, RECORD_COMMAND_START)
+        else:
+            self.shotMgr.mountCamera.recordVideo(True)
+
     def handleRecordCommand(self, mode, command):
-        if self.status == mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_DISCONNECTED or self.status == mavutil.mavlink.GOPRO_HEARTBEAT_STATUS_INCOMPATIBLE:
+        if not self.isConnected():
+            # a photo is no way to stop
+            if command == RECORD_COMMAND_STOP:
+                self.shotMgr.mountCamera.recordVideo(False)
+                return
+
             # GoPro not connected, therefore we'll use the ArduCopter shutter instead for other types of cameras
             logger.log("[gopro]: GoPro is not connected, firing ArduCopter shutter instead")
             shutterMsg = self.shotMgr.vehicle.message_factory.command_long_encode(
