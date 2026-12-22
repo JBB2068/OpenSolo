@@ -434,7 +434,7 @@ def load(firmware_path):
         os.system("rm -f /firmware/*.apj")
         os.system("rm -f /firmware/*.px4")
         os.system("rm -f /firmware/resetParams")
-        rebootPixhawk
+        rebootPixhawk()
 
     time.sleep(5)
     return loaded
@@ -731,9 +731,11 @@ def checkArduCopter():
     
     return True
 
+# Load the firmware in /firmware, if there is one for this autopilot.
+# Returns True if firmware was loaded, so the caller checks the autopilot again.
 def doFirmware():
     if not select_firmware():
-        return
+        return False
 
     firmware_path = None
     (firmware_path, firmware_version) = find_firmware(firmware_root)
@@ -743,7 +745,8 @@ def doFirmware():
         for v in firmware_version:
             logger.info("%-20s %s", v, firmware_version[v])
 
-        load(firmware_path)
+        return load(firmware_path)
+    return False
 
 def initialize():
     start_us = clock.gettime_us(clock.CLOCK_MONOTONIC)

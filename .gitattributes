@@ -15,3 +15,7 @@
 *.PDF	 diff=astextplain
 *.rtf	 diff=astextplain
 *.RTF	 diff=astextplain
+
+# Firmware images: keep them byte for byte (no line ending changes)
+*.apj -text
+*.ax -text
