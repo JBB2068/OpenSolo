@@ -1,0 +1,176 @@
+#!/bin/sh
+
+# Test how /etc/init.d/hostapd handles different Wi-Fi cards, using a copy of it
+# in a temporary directory and pretend versions of the commands it uses. Nothing
+# on the system running the test is changed. The temporary directory is kept, so
+# that the files can be looked at.
+#
+# usage: test_hostapd [<init script> [<golden hostapd.conf>]]
+#
+# The defaults are for running it in the source tree. To use the controller's own
+# shell and BusyBox, run it in the controller's root filesystem, with
+# /etc/init.d/hostapd and /etc/hostapd.orig.
+
+here=`dirname $0`
+script=${1:-${here}/etc/init.d/hostapd}
+golden=${2:-${here}/../../meta-3dr/recipes-connectivity/hostapd/hostap-daemon-2.4/hostapd.conf}
+
+ORIGINAL=0x11ef     # AR93xx
+WLE200NX=0x11ce     # AR9280: no LDPC, no SHORT-GI-20
+
+T=`mktemp -d` || exit 1
+echo "using ${T}"
+conf=$T/etc/hostapd.conf
+fallback="killall hostapd
+hostapd -B $T/run/hostapd-fixed.conf
+killall pair_server.py"
+failed=0
+
+mkdir -p $T/bin $T/etc $T/run $T/mnt/rootfs.ro/etc
+sed -e "s|/etc/|$T/etc/|g" -e "s|/mnt/rootfs.ro$T|$T/mnt/rootfs.ro|g" \
+    -e "s|/var/run/|$T/run/|g" -e "s|/usr/s\{0,1\}bin/|$T/bin/|g" ${script} > $T/hostapd
+cp ${golden} $T/mnt/rootfs.ro/etc/hostapd.orig
+
+# Make a pretend command from standard input
+pretend() {
+    { echo "#!/bin/sh"; cat; } > $T/bin/${1}
+    chmod 755 $T/bin/${1}
+}
+
+# $T/card has the card's capabilities; it is empty if the card does not answer.
+# $T/ssid has the network name; it is empty if the network is not up.
+pretend iw << EOF
+case "\$*" in
+    "phy phy0 info")
+	[ -s $T/card ] || exit 1
+	echo "	Band 1:"
+	echo "		Capabilities: \`cat $T/card\`"
+	echo "	Band 2:"
+	echo "		Capabilities: 0x0"
+	;;
+    "dev wlan0-ap info")
+	cat $T/ssid
+	;;
+esac
+EOF
+pretend hostapdconfig.py << EOF
+sed -i 's/^channel=.*/channel=0/' ${conf}
+EOF
+# $T/result is the exit status of starting hostapd
+pretend start-stop-daemon << EOF
+exit \`cat $T/result\`
+EOF
+pretend hostapd << EOF
+echo "hostapd \$*" >> $T/calls
+EOF
+# As if nothing by that name is running, e.g. hostapd has already exited
+pretend killall << EOF
+echo "killall \$*" >> $T/calls
+exit 1
+EOF
+pretend logger < /dev/null
+# The 45 seconds end when $T/go says so
+pretend sleep << EOF
+[ "\$1" = 45 ] || exit 0
+until grep -q go $T/go; do /bin/sleep 1; done
+EOF
+PATH=$T/bin:$PATH
+export PATH
+
+# A controller which has its own name, password and country
+new_controller() {
+    sed -e 's/^ssid=.*/ssid=SoloLink_Test/' -e 's/^wpa_passphrase=.*/wpa_passphrase=a\&b\/c d/' \
+	-e 's/^country_code=.*/country_code=CA/' ${golden} > ${conf}
+    cp ${conf} $T/own.conf
+    : > $T/ssid
+    echo 0 > $T/result
+}
+
+start() {
+    echo ${1} | grep 0x > $T/card
+    : > $T/go
+    : > $T/calls
+    sh $T/hostapd start > /dev/null
+}
+
+# Let the background check finish, and show what it started
+end_watch() {
+    echo go > $T/go
+    /bin/sleep 3
+    cat $T/calls
+}
+
+check() {
+    if [ "${2}" = "${3}" ]; then
+	echo "PASS ${1}"
+    else
+	echo "FAIL ${1}: expected \"${3}\", got \"${2}\""
+	failed=1
+    fi
+}
+
+same() {
+    cmp -s ${1} ${2} && echo same || echo different
+}
+
+checksum() {
+    md5sum -c ${conf}.md5 > /dev/null 2>&1 && echo good || echo bad
+}
+
+new_controller
+start ${ORIGINAL}
+check "original card: settings untouched" "`same ${conf} $T/own.conf`" same
+check "original card: checksum" "`checksum`" good
+check "original card: no background check" "`ls $T/run`" ""
+
+start ${WLE200NX}
+sed -e '/^ht_capab=/d' -e 's/^acs_num_scans=.*/acs_num_scans=1/' $T/own.conf > $T/expected
+check "WLE200NX: only ht_capab and acs_num_scans change" "`same ${conf} $T/expected`" same
+check "WLE200NX: checksum" "`checksum`" good
+echo "	ssid SoloLink_Test" > $T/ssid
+check "WLE200NX, network up: left alone" "`end_watch`" ""
+
+start ${WLE200NX}
+check "WLE200NX again: nothing more changes" "`same ${conf} $T/expected`" same
+end_watch > /dev/null
+
+start ""
+check "no answer from the card: settings untouched" "`same ${conf} $T/expected`" same
+
+start ${ORIGINAL}
+# ht_capab comes back right after ieee80211n, so compare without the order
+sort ${conf} > $T/sorted
+sort $T/own.conf > $T/expected
+check "original card back: original settings back" "`same $T/sorted $T/expected`" same
+check "original card back: place of ht_capab" "`grep -A 1 ^ieee80211n= ${conf} | grep ^ht_`" \
+    "`grep ^ht_capab= ${golden}`"
+check "original card back: checksum" "`checksum`" good
+
+new_controller
+start ${WLE200NX}
+check "WLE200NX, no network: channel 6" "`end_watch`" "${fallback}"
+check "WLE200NX, no network: fixed settings" \
+    "`grep -E '^(channel|acs_num_scans|ht_capab)=' $T/run/hostapd-fixed.conf`" "channel=6"
+check "WLE200NX, no network: hostapd.conf keeps its channel" "`grep ^channel= ${conf}`" "channel=0"
+
+new_controller
+echo 1 > $T/result
+start ${WLE200NX}
+check "WLE200NX, hostapd fails to start: channel 6" "`end_watch`" \
+    "${fallback}"
+
+new_controller
+start ${WLE200NX}
+sh $T/hostapd stop > /dev/null
+check "WLE200NX, stopped within 45 seconds: stays stopped" "`end_watch`" ""
+
+new_controller
+start ${WLE200NX}
+end_watch > /dev/null
+cp ${conf} $T/expected
+: > $T/mnt/rootfs.ro/etc/hostapd.orig
+start ${ORIGINAL}
+check "original card back, golden file unusable: settings untouched" \
+    "`same ${conf} $T/expected`" same
+
+exit ${failed}
