@@ -676,12 +676,13 @@ update_apply_artoo() {
         init 2
         sleep 3
     fi
-    checkArtooAndUpdate.py
+    result=success
+    checkArtooAndUpdate.py || result=fail
     if [ "${r}_" != "2_" ]; then
         init 3
     fi
     if [ -x ${ROOT}/usr/bin/updater_msg.py ]; then
-      ${ROOT}/usr/bin/updater_msg.py success
+      ${ROOT}/usr/bin/updater_msg.py ${result}
     fi
   fi
   return 0

@@ -536,6 +536,9 @@ if __name__ == "__main__":
                 for i in xrange(0, imax):
                     if data[i] != verify[i]:
                         print hex(i) + ': ' + hex(data[i]) + ' vs ' + hex(verify[i])
+                # The flash contents are wrong: tell the caller (the finally
+                # below still takes the chip out of its bootloader).
+                sys.exit(1)
 
         if not conf['write'] and conf['read']:
             rdata = cmd.readMemory(conf['address'], conf['len'])

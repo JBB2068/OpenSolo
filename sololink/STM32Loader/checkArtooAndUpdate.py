@@ -18,6 +18,7 @@ ARTOO_SYSINFO_ID = chr(0x3)
 ARTOO_UPDATE_ID = chr(0x12)
 ARTOO_LOCKOUT_ID = chr(0x13)
 ARTOO_CALIBRATE_ID = chr(0x2)
+ARTOO_INPUT_REPORT_ID = chr(0xe)
 
 ARTOO_UPDATE_SUCCESS = chr(1)
 ARTOO_UPDATE_FAILED = chr(2)
@@ -26,6 +27,18 @@ ARTOO_LOCKOUT_FALSE = chr(0)
 ARTOO_LOCKOUT_TRUE = chr(1)
 
 ARTOO_BAUD = 115200
+
+# Lowest controller battery level, in percent, to start an update with. The
+# update takes more than a minute, and the STM32 switches the controller on: if
+# the power goes away while it is half written, the controller stays dead until
+# it is opened and the STM32 is programmed by hand.
+# This is artoo's DISMISS_TOO_LOW_TO_FLY (artoo/src/battery.h); its screen shows
+# this level as 20%.
+MIN_UPDATE_BATTERY = 30
+
+# Exists from the start of an update until it has been verified. A firmware that
+# was not written completely may still start and report the new version.
+UPDATE_UNFINISHED = "/firmware/artoo_update_unfinished"
 
 # update_result should be either ARTOO_UPDATE_SUCCESS or ARTOO_UPDATE_FAILED
 def setArtooUpdateComplete(update_result):
@@ -117,7 +130,53 @@ def getArtooVersion():
     ser.close()
     return version
 
-# Attempt to update the STM32 multiple times
+# Get the controller's battery level from the input reports, which the STM32
+# sends 50 times a second (Inputs::producePacket() in artoo/src/inputs.cpp).
+# Returns percent, 0 if there is no battery, or None if the STM32 does not say.
+def getBatteryLevel():
+    NUM_LEVELS = 5
+    ser = serial.Serial("/dev/ttymxc1", ARTOO_BAUD, timeout=0.2)
+    levels = []
+    data = ""
+    # Not SlipDevice.read(), which never returns if the STM32 stops mid-packet.
+    # Up to 3 seconds; counted, since the system time may still change here.
+    for i in range(15):
+        data += ser.read(256)
+        pkts = data.split(slip.SlipDevice.END)
+        data = pkts.pop()  # not complete yet
+        for pkt in pkts:
+            pkt = pkt.replace(slip.SlipDevice.ESC + slip.SlipDevice.ESC_END,
+                              slip.SlipDevice.END)
+            pkt = pkt.replace(slip.SlipDevice.ESC + slip.SlipDevice.ESC_ESC,
+                              slip.SlipDevice.ESC)
+            # ID, gimbal Y, gimbal rate, battery
+            if len(pkt) == 7 and pkt[0] == ARTOO_INPUT_REPORT_ID:
+                level = struct.unpack("<H", pkt[5:7])[0]
+                if level <= 100:  # 65535 until the first measurement
+                    levels.append(level)
+        if len(levels) >= NUM_LEVELS:
+            break
+    ser.close()
+    if len(levels) < NUM_LEVELS:
+        return None
+    return sorted(levels)[len(levels) // 2]
+
+
+# Is there enough power to get through an update?
+def powerIsSafe():
+    level = getBatteryLevel()
+    if level is None:
+        # Most likely the STM32 has no working firmware, and then the update is
+        # what repairs it.
+        logger.info("battery level unknown, updating anyway")
+        return True
+    logger.info("battery level %d%%", level)
+    # The charger does not count: without a battery behind it, a loose plug is
+    # enough to lose power.
+    return level >= MIN_UPDATE_BATTERY
+
+
+# Attempt to update the STM32 multiple times. Return True if successful.
 def updateStm32(filename):
     # Total attempts will be retry+1, with the last one doing the unprotect.
     # Since doing the unprotect results in a support call, retries is set
@@ -127,12 +186,16 @@ def updateStm32(filename):
     # (where it is really needed) should happen only once in a controller's
     # lifetime, if at all (it should never be needed, really).
     stick_cal = None
+    success = False
+    open(UPDATE_UNFINISHED, "w").close()
+    os.system("sync")
     retry = 4
     while retry >= 0:
         if retry > 0:
             # don't unprotect chip the first few times an erase fails
             logger.info("updating without readout protection disable")
-            if call_stm32loader(filename, disable_readout_protect=False):
+            success = call_stm32loader(filename, disable_readout_protect=False)
+            if success:
                 break  # Move on if the firmware is successfully loaded.
         else:
             # last attempt - unprotect chip if erase fails
@@ -141,10 +204,11 @@ def updateStm32(filename):
             stick_cal = read_stick_cal()
             logger.info(stick_cal)
             logger.info("updating with readout protection disable. This will wipe flash.")
-            call_stm32loader(filename, disable_readout_protect=True)
+            success = call_stm32loader(filename, disable_readout_protect=True)
         retry -= 1
 
-    logger.info("Update complete. Stick cal before update was: {}. (None means it wasn't read before update)".format(stick_cal))
+    logger.info("Update %s. Stick cal before update was: {}. (None means it wasn't read before update)".format(stick_cal),
+                "complete" if success else "FAILED")
     logger.info("stick cal after update: {}".format(read_stick_cal()))
 
     # Only write stick calibration if we did disabled readout protection:
@@ -163,6 +227,10 @@ def updateStm32(filename):
                 logger.info("Stick cal failed to be written correctly:")
                 logger.info("Calibration attempted to be written: {}".format(stick_cal))
                 logger.info("Calibration found in flash: {}".format(new_cal))
+
+    if success:
+        os.remove(UPDATE_UNFINISHED)
+    return success
 
 # Initiate the stm32loader process to actually update the STM32 chip. Return True if successful.
 def call_stm32loader(filename, disable_readout_protect=False):
@@ -265,18 +333,25 @@ artoo_version = getArtooVersion()
 logger.info("running version: %s", artoo_version)
 
 # If we have firmware and it does not match what is running, update the STM32
+firmware_done = True
 if firmware is not None:
-    if artoo_version != firmware[1]:
+    if artoo_version == firmware[1] and not os.path.exists(UPDATE_UNFINISHED):
+        logger.info("not updating (new firmware is already running)")
+    elif not powerIsSafe():
+        logger.info("not updating (needs a battery with at least %d%%)", MIN_UPDATE_BATTERY)
+        firmware_done = False
+    else:
         logger.info("updating")
-        updateStm32(firmware[0])
+        firmware_done = updateStm32(firmware[0])
         # re-read the version from the running firmware
         artoo_version = getArtooVersion()
+    if firmware_done:
+        # Whether we used it or not, we are done with the new firmware
+        logger.info("moving firmware to loaded")
+        mkdir_p("/firmware/loaded")
+        os.rename(firmware[0], "/firmware/loaded/" + os.path.basename(firmware[0]))
     else:
-        logger.info("not updating (new firmware is already running)")
-    # Whether we used it or not, we are done with the new firmware
-    logger.info("moving firmware to loaded")
-    mkdir_p("/firmware/loaded")
-    os.rename(firmware[0], "/firmware/loaded/" + os.path.basename(firmware[0]))
+        logger.info("keeping firmware, next try at the next start")
 else:
     logger.info("not updating (no new firmware)")
 
@@ -284,9 +359,18 @@ else:
 logger.info("writing STM_VERSION with running version %s", artoo_version)
 writeVersionFile(artoo_version)
 
-doUpdateComplete()
+if firmware_done:
+    doUpdateComplete()
+else:
+    # Show "update failed" at every start until it is done. READY stays as it is,
+    # so a system update reports its result once the STM32 is updated too.
+    setArtooLockout(ARTOO_LOCKOUT_FALSE)
+    setArtooUpdateComplete(ARTOO_UPDATE_FAILED)
 
 # delete /log/.factory if it exists (it has no effect)
 if os.path.exists("/log/.factory"):
     logger.info("deleting .factory")
     os.system("rm -f /log/.factory")
+
+# tell sololink_config whether the firmware still has to be updated
+sys.exit(0 if firmware_done else 1)
