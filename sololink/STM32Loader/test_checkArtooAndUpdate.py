@@ -145,6 +145,14 @@ class UpdateTest(unittest.TestCase):
         self.write("battery", "0")
         self.check(0, NEW, False, "success")
 
+    def test_cut_short_update_is_repaired(self):
+        # The start of NEW is there, so this STM32 answers with its version.
+        self.set_flash(NEW[:1024])
+        self.write("firmware/artoo_update_unfinished", "")
+        self.write("battery", "0")
+        self.check(0, NEW, False, "success")
+        self.assertFalse(os.path.exists(self.path("firmware/artoo_update_unfinished")))
+
 
 FAKE_SERIAL = r'''
 import os

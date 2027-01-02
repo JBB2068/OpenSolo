@@ -30,8 +30,8 @@ ARTOO_BAUD = 115200
 
 # Lowest controller battery level, in percent, to start an update with. The
 # update takes more than a minute, and the STM32 switches the controller on: if
-# the power goes away while it is half written, the controller stays dead until
-# it is opened and the STM32 is programmed by hand.
+# the power goes away while it is half written, the controller may not start any
+# more, and may have to be opened to program the STM32 by hand.
 # This is artoo's DISMISS_TOO_LOW_TO_FLY (artoo/src/battery.h); its screen shows
 # this level as 20%.
 MIN_UPDATE_BATTERY = 30
@@ -164,6 +164,10 @@ def getBatteryLevel():
 
 # Is there enough power to get through an update?
 def powerIsSafe():
+    if os.path.exists(UPDATE_UNFINISHED):
+        # The STM32 is already half written: waiting can't make it safer.
+        logger.info("last update did not finish, not checking the battery")
+        return True
     level = getBatteryLevel()
     if level is None:
         # Most likely the STM32 has no working firmware, and then the update is
