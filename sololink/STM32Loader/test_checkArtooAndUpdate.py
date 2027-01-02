@@ -45,7 +45,6 @@ class UpdateTest(unittest.TestCase):
                    "[handler_h]\nclass=StreamHandler\nargs=(sys.stdout,)\n")
         self.write("firmware/artoo_4.1.0.bin", NEW)
         self.set_flash(OLD)
-        self.write("battery", "80")
 
     def tearDown(self):
         shutil.rmtree(self.dir)
@@ -106,7 +105,6 @@ class UpdateTest(unittest.TestCase):
 
     def test_already_running(self):
         self.set_flash(NEW)
-        self.write("battery", "0")
         self.check(0, NEW, False, "success")
         self.assertNotIn("Verification", self.log)
 
@@ -124,32 +122,14 @@ class UpdateTest(unittest.TestCase):
         self.write("bad_writes", "0")
         self.check(0, NEW, False, "success")
 
-    def test_low_battery(self):
-        self.write("battery", "29")
-        self.check(1, OLD, True, "failed")
-        self.assertEqual(self.read("STM_VERSION"), "4.0.0\n")
-        # updated once there is enough power
-        self.write("battery", "30")
-        self.check(0, NEW, False, "success")
-
-    def test_no_battery(self):
-        self.write("battery", "0")
-        self.check(1, OLD, True, "failed")
-
-    def test_battery_not_measured(self):
-        self.write("battery", "65535")
-        self.check(0, NEW, False, "success")
-
     def test_erased_stm32_is_repaired(self):
         self.set_flash("")
-        self.write("battery", "0")
         self.check(0, NEW, False, "success")
 
     def test_cut_short_update_is_repaired(self):
         # The start of NEW is there, so this STM32 answers with its version.
         self.set_flash(NEW[:1024])
         self.write("firmware/artoo_update_unfinished", "")
-        self.write("battery", "0")
         self.check(0, NEW, False, "success")
         self.assertFalse(os.path.exists(self.path("firmware/artoo_update_unfinished")))
 
@@ -200,7 +180,7 @@ class Serial:
     def read(self, n=1):
         if not self.bootloader() and self.version() and len(self.tx) < n:
             # 0xc0 and 0xdb in the gimbal values, to test the SLIP escapes
-            self.tx += "\xc0\x0e\xdb\xdc\x01\xdb\xdd\x02" + struct.pack("<H", int(load("battery"))) + "\xc0"
+            self.tx += "\xc0\x0e\xdb\xdc\x01\xdb\xdd\x02" + "\x50\x00" + "\xc0"
         data, self.tx = self.tx[:n], self.tx[n:]
         return data
 

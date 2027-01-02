@@ -18,7 +18,6 @@ ARTOO_SYSINFO_ID = chr(0x3)
 ARTOO_UPDATE_ID = chr(0x12)
 ARTOO_LOCKOUT_ID = chr(0x13)
 ARTOO_CALIBRATE_ID = chr(0x2)
-ARTOO_INPUT_REPORT_ID = chr(0xe)
 
 ARTOO_UPDATE_SUCCESS = chr(1)
 ARTOO_UPDATE_FAILED = chr(2)
@@ -27,14 +26,6 @@ ARTOO_LOCKOUT_FALSE = chr(0)
 ARTOO_LOCKOUT_TRUE = chr(1)
 
 ARTOO_BAUD = 115200
-
-# Lowest controller battery level, in percent, to start an update with. The
-# update takes more than a minute, and the STM32 switches the controller on: if
-# the power goes away while it is half written, the controller may not start any
-# more, and may have to be opened to program the STM32 by hand.
-# This is artoo's DISMISS_TOO_LOW_TO_FLY (artoo/src/battery.h); its screen shows
-# this level as 20%.
-MIN_UPDATE_BATTERY = 30
 
 # Exists from the start of an update until it has been verified. A firmware that
 # was not written completely may still start and report the new version.
@@ -129,56 +120,6 @@ def getArtooVersion():
         logger.info("got %s/%d, retrying", str(hex(ord(pkt[0]))), len(pkt))
     ser.close()
     return version
-
-# Get the controller's battery level from the input reports, which the STM32
-# sends 50 times a second (Inputs::producePacket() in artoo/src/inputs.cpp).
-# Returns percent, 0 if there is no battery, or None if the STM32 does not say.
-def getBatteryLevel():
-    NUM_LEVELS = 5
-    ser = serial.Serial("/dev/ttymxc1", ARTOO_BAUD, timeout=0.2)
-    levels = []
-    data = ""
-    # Not SlipDevice.read(), which never returns if the STM32 stops mid-packet.
-    # Up to 3 seconds; counted, since the system time may still change here.
-    for i in range(15):
-        data += ser.read(256)
-        pkts = data.split(slip.SlipDevice.END)
-        data = pkts.pop()  # not complete yet
-        for pkt in pkts:
-            pkt = pkt.replace(slip.SlipDevice.ESC + slip.SlipDevice.ESC_END,
-                              slip.SlipDevice.END)
-            pkt = pkt.replace(slip.SlipDevice.ESC + slip.SlipDevice.ESC_ESC,
-                              slip.SlipDevice.ESC)
-            # ID, gimbal Y, gimbal rate, battery
-            if len(pkt) == 7 and pkt[0] == ARTOO_INPUT_REPORT_ID:
-                level = struct.unpack("<H", pkt[5:7])[0]
-                if level <= 100:  # 65535 until the first measurement
-                    levels.append(level)
-        if len(levels) >= NUM_LEVELS:
-            break
-    ser.close()
-    if len(levels) < NUM_LEVELS:
-        return None
-    return sorted(levels)[len(levels) // 2]
-
-
-# Is there enough power to get through an update?
-def powerIsSafe():
-    if os.path.exists(UPDATE_UNFINISHED):
-        # The STM32 is already half written: waiting can't make it safer.
-        logger.info("last update did not finish, not checking the battery")
-        return True
-    level = getBatteryLevel()
-    if level is None:
-        # Most likely the STM32 has no working firmware, and then the update is
-        # what repairs it.
-        logger.info("battery level unknown, updating anyway")
-        return True
-    logger.info("battery level %d%%", level)
-    # The charger does not count: without a battery behind it, a loose plug is
-    # enough to lose power.
-    return level >= MIN_UPDATE_BATTERY
-
 
 # Attempt to update the STM32 multiple times. Return True if successful.
 def updateStm32(filename):
@@ -341,9 +282,6 @@ firmware_done = True
 if firmware is not None:
     if artoo_version == firmware[1] and not os.path.exists(UPDATE_UNFINISHED):
         logger.info("not updating (new firmware is already running)")
-    elif not powerIsSafe():
-        logger.info("not updating (needs a battery with at least %d%%)", MIN_UPDATE_BATTERY)
-        firmware_done = False
     else:
         logger.info("updating")
         firmware_done = updateStm32(firmware[0])
