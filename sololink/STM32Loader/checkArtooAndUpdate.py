@@ -27,6 +27,10 @@ ARTOO_LOCKOUT_TRUE = chr(1)
 
 ARTOO_BAUD = 115200
 
+# Exists from the start of an update until it has been verified. A firmware that
+# was not written completely may still start and report the new version.
+UPDATE_UNFINISHED = "/firmware/artoo_update_unfinished"
+
 # update_result should be either ARTOO_UPDATE_SUCCESS or ARTOO_UPDATE_FAILED
 def setArtooUpdateComplete(update_result):
     ser = serial.Serial("/dev/ttymxc1", 115200, timeout=1)
@@ -117,7 +121,7 @@ def getArtooVersion():
     ser.close()
     return version
 
-# Attempt to update the STM32 multiple times
+# Attempt to update the STM32 multiple times. Return True if successful.
 def updateStm32(filename):
     # Total attempts will be retry+1, with the last one doing the unprotect.
     # Since doing the unprotect results in a support call, retries is set
@@ -127,12 +131,16 @@ def updateStm32(filename):
     # (where it is really needed) should happen only once in a controller's
     # lifetime, if at all (it should never be needed, really).
     stick_cal = None
+    success = False
+    open(UPDATE_UNFINISHED, "w").close()
+    os.system("sync")
     retry = 4
     while retry >= 0:
         if retry > 0:
             # don't unprotect chip the first few times an erase fails
             logger.info("updating without readout protection disable")
-            if call_stm32loader(filename, disable_readout_protect=False):
+            success = call_stm32loader(filename, disable_readout_protect=False)
+            if success:
                 break  # Move on if the firmware is successfully loaded.
         else:
             # last attempt - unprotect chip if erase fails
@@ -141,10 +149,11 @@ def updateStm32(filename):
             stick_cal = read_stick_cal()
             logger.info(stick_cal)
             logger.info("updating with readout protection disable. This will wipe flash.")
-            call_stm32loader(filename, disable_readout_protect=True)
+            success = call_stm32loader(filename, disable_readout_protect=True)
         retry -= 1
 
-    logger.info("Update complete. Stick cal before update was: {}. (None means it wasn't read before update)".format(stick_cal))
+    logger.info("Update %s. Stick cal before update was: {}. (None means it wasn't read before update)".format(stick_cal),
+                "complete" if success else "FAILED")
     logger.info("stick cal after update: {}".format(read_stick_cal()))
 
     # Only write stick calibration if we did disabled readout protection:
@@ -163,6 +172,10 @@ def updateStm32(filename):
                 logger.info("Stick cal failed to be written correctly:")
                 logger.info("Calibration attempted to be written: {}".format(stick_cal))
                 logger.info("Calibration found in flash: {}".format(new_cal))
+
+    if success:
+        os.remove(UPDATE_UNFINISHED)
+    return success
 
 # Initiate the stm32loader process to actually update the STM32 chip. Return True if successful.
 def call_stm32loader(filename, disable_readout_protect=False):
@@ -265,18 +278,22 @@ artoo_version = getArtooVersion()
 logger.info("running version: %s", artoo_version)
 
 # If we have firmware and it does not match what is running, update the STM32
+firmware_done = True
 if firmware is not None:
-    if artoo_version != firmware[1]:
+    if artoo_version == firmware[1] and not os.path.exists(UPDATE_UNFINISHED):
+        logger.info("not updating (new firmware is already running)")
+    else:
         logger.info("updating")
-        updateStm32(firmware[0])
+        firmware_done = updateStm32(firmware[0])
         # re-read the version from the running firmware
         artoo_version = getArtooVersion()
+    if firmware_done:
+        # Whether we used it or not, we are done with the new firmware
+        logger.info("moving firmware to loaded")
+        mkdir_p("/firmware/loaded")
+        os.rename(firmware[0], "/firmware/loaded/" + os.path.basename(firmware[0]))
     else:
-        logger.info("not updating (new firmware is already running)")
-    # Whether we used it or not, we are done with the new firmware
-    logger.info("moving firmware to loaded")
-    mkdir_p("/firmware/loaded")
-    os.rename(firmware[0], "/firmware/loaded/" + os.path.basename(firmware[0]))
+        logger.info("keeping firmware, next try at the next start")
 else:
     logger.info("not updating (no new firmware)")
 
@@ -284,9 +301,18 @@ else:
 logger.info("writing STM_VERSION with running version %s", artoo_version)
 writeVersionFile(artoo_version)
 
-doUpdateComplete()
+if firmware_done:
+    doUpdateComplete()
+else:
+    # Show "update failed" at every start until it is done. READY stays as it is,
+    # so a system update reports its result once the STM32 is updated too.
+    setArtooLockout(ARTOO_LOCKOUT_FALSE)
+    setArtooUpdateComplete(ARTOO_UPDATE_FAILED)
 
 # delete /log/.factory if it exists (it has no effect)
 if os.path.exists("/log/.factory"):
     logger.info("deleting .factory")
     os.system("rm -f /log/.factory")
+
+# tell sololink_config whether the firmware still has to be updated
+sys.exit(0 if firmware_done else 1)
